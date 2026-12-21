@@ -193,6 +193,7 @@ function script.OnUpdate()
 end
 
 function script.OnUpdateEx()
+	updater.tick()
 	if not cfg.v.core.enabled then return end
 	local now = log.now()
 	net.tick(now)

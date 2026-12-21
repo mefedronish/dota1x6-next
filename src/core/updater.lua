@@ -9,19 +9,31 @@ end
 
 local M = {}
 
-local MANIFEST_URL = "https://raw.githubusercontent.com/mefedronish/dota1x6-next/main/src/manifest.json"
-local RELEASE_DL_FMT = "https://github.com/mefedronish/dota1x6-next/releases/download/v%s/dota1x6_next.lua"
-local LATEST_DL_URL = "https://github.com/mefedronish/dota1x6-next/releases/latest/download/dota1x6_next.lua"
-local META_DB_URL = "https://raw.githubusercontent.com/mefedronish/dota1x6-next/main/src/features/meta_db.json"
+local REPO = "mefedronish/dota1x6-next"
+local RAW_MIRRORS = {
+	"https://raw.githubusercontent.com/" .. REPO .. "/main/%s",
+	"https://gcore.jsdelivr.net/gh/" .. REPO .. "@main/%s",
+	"https://fastly.jsdelivr.net/gh/" .. REPO .. "@main/%s",
+	"https://cdn.jsdelivr.net/gh/" .. REPO .. "@main/%s",
+}
+local MANIFEST_PATH = "src/manifest.json"
+local META_DB_PATH = "src/features/meta_db.json"
+local RELEASE_DL_FMT = "https://github.com/" .. REPO .. "/releases/download/v%s/dota1x6_next.lua"
+local LATEST_DL_URL = "https://github.com/" .. REPO .. "/releases/latest/download/dota1x6_next.lua"
 local LOCAL_VER = tostring(use("core.ver") or "0.4.61")
 local STORE_NS = "meta_db_override"
+local GIVE_UP_SEC = 60
 
 local ST = {
 	script_labels = {},
 	meta_labels = {},
 	script_busy = false,
 	meta_busy = false,
+	script_busy_since = 0,
+	meta_busy_since = 0,
+	reload_at = 0,
 	reinstall_until = 0,
+	script_path = nil,
 }
 
 local function is_ru()
@@ -68,6 +80,79 @@ local function cmp_ver(a, b)
 	return 0
 end
 
+local function get_cheat_dir()
+	if not Engine or type(Engine.GetCheatDirectory) ~= "function" then
+		return ""
+	end
+	local ok, raw = pcall(Engine.GetCheatDirectory)
+	if not ok or type(raw) ~= "string" then
+		return ""
+	end
+	return raw:gsub("[/\\]+$", "")
+end
+
+local function get_meta_cache_path()
+	local dir = get_cheat_dir()
+	if dir == "" then return nil end
+	return dir .. "\\assets\\data\\x6_meta_db.json"
+end
+
+local function read_file(path)
+	if type(path) ~= "string" or path == "" or type(io) ~= "table" or type(io.open) ~= "function" then
+		return nil
+	end
+	local ok, f = pcall(io.open, path, "rb")
+	if not ok or f == nil then return nil end
+	local ok_r, data = pcall(f.read, f, "a")
+	f:close()
+	if not ok_r or type(data) ~= "string" then return nil end
+	return data
+end
+
+local function write_file(path, text)
+	if type(path) ~= "string" or path == "" or type(io) ~= "table" or type(io.open) ~= "function" then
+		return false, "io.open unavailable"
+	end
+	local ok, f, oerr = pcall(io.open, path, "wb")
+	if not ok or f == nil then
+		return false, tostring(ok and oerr or f)
+	end
+	local wok, werr = f:write(text)
+	f:close()
+	if not wok then
+		return false, tostring(werr)
+	end
+	return true, nil
+end
+
+local function resolve_script_path()
+	if ST.script_path ~= nil then
+		return ST.script_path ~= false and ST.script_path or nil
+	end
+	if type(debug) == "table" and type(debug.getinfo) == "function" then
+		local ok_i, inf = pcall(debug.getinfo, 1, "S")
+		if ok_i and type(inf) == "table" and type(inf.source) == "string" then
+			local s = inf.source:match("^@%s*(.+%.lua)%s*$")
+			if s ~= nil and type(io) == "table" and type(io.open) == "function" then
+				local ok_f, f = pcall(io.open, s, "rb")
+				if ok_f and f ~= nil then
+					f:close()
+					ST.script_path = s
+					return s
+				end
+			end
+		end
+	end
+	local dir = get_cheat_dir()
+	if dir ~= "" then
+		local p = dir .. "\\scripts\\dota1x6_next.lua"
+		ST.script_path = p
+		return p
+	end
+	ST.script_path = false
+	return nil
+end
+
 local function rekey_int_map(m)
 	if type(m) ~= "table" then return {} end
 	local out = {}
@@ -112,6 +197,18 @@ local function parse_meta_db(src)
 	return tbl, nil
 end
 
+local function parse_manifest_ver(body)
+	if type(body) ~= "string" or #body < 10 then
+		return nil, "invalid manifest"
+	end
+	local ver = body:match('"version"%s*:%s*"([^"]+)"')
+	local bld = body:match('"build"%s*:%s*(%d+)')
+	if ver == nil or bld == nil then
+		return nil, "version parse failed"
+	end
+	return ver .. "." .. bld, nil
+end
+
 local function format_meta_status()
 	local meta = use("features.meta_advisor").get_db_info()
 	local dt = type(meta) == "table" and tostring(meta.max_date or "?") or "?"
@@ -122,16 +219,104 @@ local function format_meta_status()
 	return "Meta DB: " .. dt .. " (" .. cnt .. ")"
 end
 
-function M.init()
-	local src = store.read_str(STORE_NS, "json_src", "")
-	if type(src) == "string" and #src > 10000 then
-		local tbl, err = parse_meta_db(src)
-		if tbl ~= nil then
-			use("features.meta_advisor").set_db(tbl)
-			log.info("meta db override loaded", { matches = tbl.meta and tbl.meta.matches or 0 })
-		else
-			log.info("meta db override invalid", { err = err })
+local function fetch_with_mirrors(rel_path, tag, timeout_s, start_idx, validate_fn, on_done)
+	local total = #RAW_MIRRORS
+	if total == 0 then
+		on_done(false, nil, nil, "no mirrors")
+		return
+	end
+	local start = tonumber(start_idx) or 1
+	if start < 1 or start > total then start = 1 end
+	local last_err = "request failed"
+
+	local function attempt(k)
+		if k >= total then
+			on_done(false, nil, nil, last_err)
+			return
 		end
+		local idx = ((start - 1 + k) % total) + 1
+		local url = string.format(RAW_MIRRORS[idx], rel_path)
+		local ok_req = HTTP.Request("GET", url, { timeout = timeout_s }, function(res)
+			local cb_ok, cb_err = pcall(function()
+				local code = res and tonumber(res.code) or 0
+				local raw = res and res.response or nil
+				if res == nil or code ~= 200 or type(raw) ~= "string" then
+					local emsg = res and tostring(res.error_message or "") or ""
+					last_err = "HTTP " .. tostring(code) .. (emsg ~= "" and (": " .. emsg) or "")
+					attempt(k + 1)
+					return
+				end
+				local body = raw:gsub("^\239\187\191", "")
+				local val, verr = validate_fn(body)
+				if val == nil then
+					last_err = tostring(verr or "validation failed")
+					attempt(k + 1)
+					return
+				end
+				store.write_int(STORE_NS, "mirror", idx)
+				on_done(true, body, val, nil)
+			end)
+			if not cb_ok then
+				last_err = tostring(cb_err)
+				attempt(k + 1)
+			end
+		end, tag)
+		if ok_req == false then
+			last_err = "send failed"
+			attempt(k + 1)
+		end
+	end
+
+	attempt(0)
+end
+
+function M.init()
+	local old_json = store.read_str(STORE_NS, "json_src", "")
+	if type(old_json) == "string" and old_json ~= "" then
+		store.write_str(STORE_NS, "json_src", "")
+	end
+	local old_lua = store.read_str(STORE_NS, "lua_src", "")
+	if type(old_lua) == "string" and old_lua ~= "" then
+		store.write_str(STORE_NS, "lua_src", "")
+	end
+	local cache_path = get_meta_cache_path()
+	if cache_path ~= nil then
+		local src = read_file(cache_path)
+		if type(src) == "string" and #src > 10000 then
+			local tbl, err = parse_meta_db(src)
+			if tbl ~= nil then
+				use("features.meta_advisor").set_db(tbl)
+				log.info("meta db cache loaded", { path = cache_path, matches = tbl.meta and tbl.meta.matches or 0 })
+			else
+				log.info("meta db cache invalid", { path = cache_path, err = err })
+			end
+		end
+	end
+end
+
+function M.tick()
+	if ST.reload_at == 0 and not ST.script_busy and not ST.meta_busy then
+		return
+	end
+	local t = os.clock()
+	if ST.reload_at > 0 and t >= ST.reload_at then
+		ST.reload_at = 0
+		if Engine and type(Engine.ReloadScriptSystem) == "function" then
+			pcall(Engine.ReloadScriptSystem)
+		end
+		return
+	end
+	if ST.script_busy and ST.script_busy_since > 0 and (t - ST.script_busy_since) >= GIVE_UP_SEC then
+		ST.script_busy = false
+		ST.script_busy_since = 0
+		set_script_status(is_ru() and "Таймаут запроса (повтори)" or "Request timeout (retry)")
+		log.info("script update timeout watchdog reset")
+	end
+	if ST.meta_busy and ST.meta_busy_since > 0 and (t - ST.meta_busy_since) >= GIVE_UP_SEC then
+		ST.meta_busy = false
+		ST.meta_busy_since = 0
+		set_meta_status(is_ru() and "Таймаут запроса (повтори)" or "Request timeout (retry)")
+		log.info("meta db update timeout watchdog reset")
 	end
 end
 
@@ -154,40 +339,28 @@ function M.update_meta_db()
 		return
 	end
 	ST.meta_busy = true
+	ST.meta_busy_since = os.clock()
 	set_meta_status(is_ru() and "Загрузка базы Meta..." or "Downloading Meta DB...")
-	local ok_req = HTTP.Request("GET", META_DB_URL, { timeout = 25 }, function(res)
-		local cb_ok, cb_err = pcall(function()
-			ST.meta_busy = false
-			local code = res and tonumber(res.code) or 0
-			if res == nil or code ~= 200 or type(res.response) ~= "string" then
-				local emsg = res and tostring(res.error_message or "") or ""
-				local msg = (is_ru() and "Ошибка HTTP " or "HTTP error ") .. tostring(code)
-				if emsg ~= "" then msg = msg .. ": " .. emsg end
-				set_meta_status(msg)
-				log.info("meta db update failed", { code = code, err = emsg })
-				return
-			end
-			local tbl, err = parse_meta_db(res.response)
-			if tbl == nil then
-				set_meta_status((is_ru() and "Ошибка разбора: " or "Parse error: ") .. tostring(err))
-				log.info("meta db parse failed", { err = err })
-				return
-			end
-			store.write_str(STORE_NS, "json_src", res.response)
-			use("features.meta_advisor").set_db(tbl)
-			set_meta_status((is_ru() and "Обновлено: " or "Updated: ") .. format_meta_status())
-			log.info("meta db updated", { matches = tbl.meta and tbl.meta.matches or 0, max_date = tbl.meta and tbl.meta.max_date or "" })
-		end)
-		if not cb_ok then
-			ST.meta_busy = false
-			set_meta_status((is_ru() and "Ошибка: " or "Error: ") .. tostring(cb_err))
-			log.info("meta db callback error", { err = tostring(cb_err) })
-		end
-	end)
-	if not ok_req then
+	local start_mirror = store.read_int(STORE_NS, "mirror", 1)
+	fetch_with_mirrors(META_DB_PATH, "x6_upd_meta", 25, start_mirror, parse_meta_db, function(ok, body, tbl, err)
 		ST.meta_busy = false
-		set_meta_status(is_ru() and "Не удалось отправить запрос" or "Failed to send request")
-	end
+		ST.meta_busy_since = 0
+		if not ok or tbl == nil then
+			set_meta_status((is_ru() and "Ошибка: " or "Error: ") .. tostring(err))
+			log.info("meta db update failed", { err = tostring(err) })
+			return
+		end
+		local cache_path = get_meta_cache_path()
+		if cache_path ~= nil then
+			local wok, werr = write_file(cache_path, body)
+			if not wok then
+				log.info("meta db cache write failed", { path = cache_path, err = tostring(werr) })
+			end
+		end
+		use("features.meta_advisor").set_db(tbl)
+		set_meta_status((is_ru() and "Обновлено: " or "Updated: ") .. format_meta_status())
+		log.info("meta db updated", { matches = tbl.meta and tbl.meta.matches or 0, max_date = tbl.meta and tbl.meta.max_date or "" })
+	end)
 end
 
 local function download_and_install(target_ver, url, is_fallback)
@@ -201,6 +374,7 @@ local function download_and_install(target_ver, url, is_fallback)
 				return
 			end
 			ST.script_busy = false
+			ST.script_busy_since = 0
 			if res == nil or code ~= 200 or type(body) ~= "string" then
 				local emsg = res and tostring(res.error_message or "") or ""
 				local msg = (is_ru() and "Ошибка загрузки HTTP " or "Download HTTP error ") .. tostring(code)
@@ -228,43 +402,43 @@ local function download_and_install(target_ver, url, is_fallback)
 				log.info("script update io unavailable")
 				return
 			end
-			if not Engine or type(Engine.GetCheatDirectory) ~= "function" then
+			local path = resolve_script_path()
+			if path == nil then
 				set_script_status(is_ru() and "Папка Umbrella недоступна" or "Cheat directory unavailable")
 				return
 			end
-			local dir = tostring(Engine.GetCheatDirectory() or ""):gsub("[/\\]+$", "")
-			if dir == "" then
-				set_script_status(is_ru() and "Пустая папка Umbrella" or "Empty cheat directory")
-				return
-			end
-			local path = dir .. "\\scripts\\dota1x6_next.lua"
-			local f, oerr = io.open(path, "wb")
-			if f == nil then
-				set_script_status((is_ru() and "Ошибка записи: " or "Write error: ") .. tostring(oerr))
-				log.info("script update open failed", { path = path, err = tostring(oerr) })
-				return
-			end
-			local wok, werr = f:write(body)
-			f:close()
+			local tmp = path .. ".tmp"
+			local wok, werr = write_file(tmp, body)
 			if not wok then
 				set_script_status((is_ru() and "Ошибка записи: " or "Write error: ") .. tostring(werr))
-				log.info("script update write failed", { path = path, err = tostring(werr) })
+				log.info("script update tmp write failed", { path = tmp, err = tostring(werr) })
 				return
+			end
+			pcall(os.remove, path)
+			local okr, moved = pcall(os.rename, tmp, path)
+			if not okr or not moved then
+				local dwok, dwerr = write_file(path, body)
+				pcall(os.remove, tmp)
+				if not dwok then
+					set_script_status((is_ru() and "Ошибка записи: " or "Write error: ") .. tostring(dwerr))
+					log.info("script update write failed", { path = path, err = tostring(dwerr) })
+					return
+				end
 			end
 			set_script_status((is_ru() and "Обновлено до v" or "Updated to v") .. target_ver .. (is_ru() and " - перезагрузка..." or " - reloading..."))
 			log.info("script updated", { ver = target_ver, path = path, len = #body })
-			if Engine.ReloadScriptSystem then
-				Engine.ReloadScriptSystem()
-			end
+			ST.reload_at = os.clock() + 1.0
 		end)
 		if not cb_ok then
 			ST.script_busy = false
+			ST.script_busy_since = 0
 			set_script_status((is_ru() and "Ошибка: " or "Error: ") .. tostring(cb_err))
 			log.info("script update callback error", { err = tostring(cb_err) })
 		end
-	end)
-	if not ok_req then
+	end, "x6_upd_script")
+	if ok_req == false then
 		ST.script_busy = false
+		ST.script_busy_since = 0
 		set_script_status(is_ru() and "Не удалось отправить запрос" or "Failed to send request")
 	end
 end
@@ -276,58 +450,37 @@ function M.check_and_update_script()
 		return
 	end
 	ST.script_busy = true
+	ST.script_busy_since = os.clock()
 	set_script_status(is_ru() and "Проверка обновлений..." or "Checking for updates...")
-	local ok_req = HTTP.Request("GET", MANIFEST_URL, { timeout = 15 }, function(res)
-		local cb_ok, cb_err = pcall(function()
-			local code = res and tonumber(res.code) or 0
-			local body = res and res.response or nil
-			if res == nil or code ~= 200 or type(body) ~= "string" then
-				ST.script_busy = false
-				local emsg = res and tostring(res.error_message or "") or ""
-				local msg = (is_ru() and "Ошибка HTTP " or "HTTP error ") .. tostring(code)
-				if emsg ~= "" then msg = msg .. ": " .. emsg end
-				set_script_status(msg)
-				log.info("script version check failed", { code = code, err = emsg })
-				return
-			end
-			local ver = body:match('"version"%s*:%s*"([^"]+)"')
-			local bld = body:match('"build"%s*:%s*(%d+)')
-			if ver == nil or bld == nil then
-				ST.script_busy = false
-				set_script_status(is_ru() and "Не удалось прочитать версию" or "Failed to parse version")
-				return
-			end
-			local remote_ver = ver .. "." .. bld
-			local cmp = cmp_ver(remote_ver, LOCAL_VER)
-			if cmp > 0 then
-				ST.reinstall_until = 0
-				download_and_install(remote_ver, RELEASE_DL_FMT:format(remote_ver), false)
-				return
-			end
-			local now_t = os.clock()
-			if ST.reinstall_until > now_t then
-				ST.reinstall_until = 0
-				download_and_install(remote_ver, RELEASE_DL_FMT:format(remote_ver), false)
-				return
-			end
-			ST.reinstall_until = now_t + 10
+	fetch_with_mirrors(MANIFEST_PATH, "x6_upd_manifest", 15, 1, parse_manifest_ver, function(ok, _body, remote_ver, err)
+		if not ok or remote_ver == nil then
 			ST.script_busy = false
-			if is_ru() then
-				set_script_status("Актуальная (v" .. LOCAL_VER .. ") - ещё раз для переустановки")
-			else
-				set_script_status("Up to date (v" .. LOCAL_VER .. ") - click again to reinstall")
-			end
-		end)
-		if not cb_ok then
-			ST.script_busy = false
-			set_script_status((is_ru() and "Ошибка: " or "Error: ") .. tostring(cb_err))
-			log.info("script check callback error", { err = tostring(cb_err) })
+			ST.script_busy_since = 0
+			set_script_status((is_ru() and "Ошибка: " or "Error: ") .. tostring(err))
+			log.info("script version check failed", { err = tostring(err) })
+			return
+		end
+		local cmp = cmp_ver(remote_ver, LOCAL_VER)
+		if cmp > 0 then
+			ST.reinstall_until = 0
+			download_and_install(remote_ver, RELEASE_DL_FMT:format(remote_ver), false)
+			return
+		end
+		local now_t = os.clock()
+		if ST.reinstall_until > now_t then
+			ST.reinstall_until = 0
+			download_and_install(remote_ver, RELEASE_DL_FMT:format(remote_ver), false)
+			return
+		end
+		ST.reinstall_until = now_t + 10
+		ST.script_busy = false
+		ST.script_busy_since = 0
+		if is_ru() then
+			set_script_status("Актуальная (v" .. LOCAL_VER .. ") - ещё раз для переустановки")
+		else
+			set_script_status("Up to date (v" .. LOCAL_VER .. ") - click again to reinstall")
 		end
 	end)
-	if not ok_req then
-		ST.script_busy = false
-		set_script_status(is_ru() and "Не удалось отправить запрос" or "Failed to send request")
-	end
 end
 
 return M
