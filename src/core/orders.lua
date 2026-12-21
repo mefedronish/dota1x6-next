@@ -1,0 +1,363 @@
+local ctx = use("core.ctx")
+
+local M = {
+	PRIO = {
+		DODGE = 100,
+		CHAIN = 80,
+		COMBO = 60,
+		UTILITY = 40,
+		FARM = 20,
+	},
+}
+
+local locks = {}
+local observer = nil
+local pre_cast = nil
+local pending_vec = nil
+local pending_casts = {}
+
+local function unit_key(unit)
+	if unit == nil then return 0 end
+	return Entity.GetIndex(unit)
+end
+
+local function notify(unit, kind, ability, target, id)
+	if observer ~= nil then
+		observer(unit, kind, ability, target, id)
+	end
+end
+
+local function exec_pending_cast(pc, t)
+	if pc.unit == nil or not Entity.IsAlive(pc.unit) or pc.ability == nil or not Entity.IsAbility(pc.ability) then
+		return
+	end
+	if pc.target ~= nil then
+		if not Entity.IsEntity(pc.target) then return end
+		if pc.order_type ~= Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET_TREE and not Entity.IsAlive(pc.target) then
+			return
+		end
+	end
+	local tag = pc.id or "x6_next"
+	if pc.use_prepare then
+		if pc.player == nil then return end
+		Player.PrepareUnitOrders(
+			pc.player,
+			pc.order_type,
+			pc.target,
+			pc.pos or Vector(0, 0, 0),
+			pc.ability,
+			Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY,
+			pc.unit,
+			pc.queue == true,
+			false,
+			false,
+			true,
+			tag,
+			true
+		)
+	elseif pc.order_type == Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET then
+		Ability.CastNoTarget(pc.ability, pc.queue == true, false, true, tag)
+	elseif pc.order_type == Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET then
+		Ability.CastTarget(pc.ability, pc.target, pc.queue == true, false, true, tag)
+	elseif pc.order_type == Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION then
+		Ability.CastPosition(pc.ability, pc.pos, pc.queue == true, false, true, tag, true)
+	else
+		return
+	end
+	M.mark(pc.unit, pc.prio, t, pc.lock_dur, false)
+	notify(pc.unit, pc.order_type, pc.ability, pc.target, pc.id)
+end
+
+function M.tick(now)
+	local t = now or ctx.now
+	for k, pc in pairs(pending_casts) do
+		if t >= pc.fire_at then
+			pending_casts[k] = nil
+			exec_pending_cast(pc, t)
+		end
+	end
+	if pending_vec == nil then return end
+	if t < pending_vec.fire_at then return end
+	local pv = pending_vec
+	pending_vec = nil
+	if pv.unit ~= nil and Entity.IsAlive(pv.unit) and pv.ability ~= nil and Entity.IsAbility(pv.ability) and pv.player ~= nil then
+		Player.PrepareUnitOrders(pv.player, pv.order_type, pv.target, pv.pos, pv.ability, Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, pv.unit, pv.queue, false, false, true, pv.tag, false)
+		M.mark(pv.unit, pv.prio, t, pv.lock_dur, false)
+		notify(pv.unit, pv.order_type, pv.ability, pv.target, pv.tag)
+	end
+end
+
+function M.set_observer(fn)
+	observer = type(fn) == "function" and fn or nil
+end
+
+function M.set_pre_cast(fn)
+	pre_cast = type(fn) == "function" and fn or nil
+end
+
+function M.has_pending(unit)
+	if unit == nil then return false end
+	return pending_casts[unit_key(unit)] ~= nil
+end
+
+function M.can_issue(unit, prio, now, min_gap, is_cast)
+	if unit == nil then return false end
+	local t = now or ctx.now
+	local k = unit_key(unit)
+	local pc = pending_casts[k]
+	if pc ~= nil and prio <= pc.prio then
+		return false
+	end
+	local st = locks[k]
+	if st == nil then return true end
+	if t < st.until_t and prio < st.prio then
+		return false
+	end
+	local eff_gap = min_gap or 0
+	if eff_gap > 0 and (prio > st.prio or (is_cast and st.is_move_atk)) then
+		if eff_gap > 0.02 then eff_gap = 0.02 end
+	end
+	if eff_gap > 0 and (t - st.last_t) < eff_gap then
+		return false
+	end
+	return true
+end
+
+function M.mark(unit, prio, now, lock_dur, is_move_atk)
+	if unit == nil then return end
+	local t = now or ctx.now
+	local k = unit_key(unit)
+	local st = locks[k]
+	if st == nil then
+		st = { until_t = 0, prio = 0, last_t = 0, is_move_atk = false }
+		locks[k] = st
+	end
+	st.prio = prio
+	st.last_t = t
+	st.until_t = t + (lock_dur or 0.08)
+	st.is_move_atk = is_move_atk == true
+end
+
+function M.lock_soft(unit, prio, now, lock_dur)
+	if unit == nil then return end
+	local t = now or ctx.now
+	local k = unit_key(unit)
+	local st = locks[k]
+	local until_t = t + (lock_dur or 0.04)
+	if st == nil then
+		locks[k] = { until_t = until_t, prio = prio, last_t = t, is_move_atk = false }
+		return
+	end
+	if prio >= st.prio or t >= st.until_t then
+		st.prio = prio
+		st.last_t = t
+		if until_t > st.until_t then st.until_t = until_t end
+		st.is_move_atk = false
+	end
+end
+
+local function stage_pre_cast(unit, ability, prio, lock_dur, order_type, target, pos, queue, id, use_prepare, player)
+	local k = unit_key(unit)
+	if pending_casts[k] ~= nil then
+		pending_casts[k] = nil
+	end
+	if pre_cast == nil or prio >= M.PRIO.DODGE then
+		return false
+	end
+	local clicks = pre_cast(unit, ability) or 0
+	if clicks <= 0 then
+		return false
+	end
+	local delay = clicks >= 2 and 0.068 or 0.034
+	pending_casts[k] = {
+		fire_at = ctx.now + delay,
+		unit = unit,
+		ability = ability,
+		prio = prio,
+		lock_dur = lock_dur,
+		order_type = order_type,
+		target = target,
+		pos = pos,
+		queue = queue == true,
+		id = id,
+		use_prepare = use_prepare == true,
+		player = player,
+	}
+	M.mark(unit, prio, ctx.now, math.max(lock_dur or 0.08, delay + 0.05), false)
+	return true
+end
+
+function M.cast_no_target(unit, ability, prio, lock_dur, min_gap, queue, id)
+	if ability == nil or not M.can_issue(unit, prio, ctx.now, min_gap, true) then return false end
+	if unit ~= nil and unit ~= ctx.me and ctx.me_player ~= nil then
+		return M.prepare(ctx.me_player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET, nil, Vector(0, 0, 0), ability, unit, prio, lock_dur, min_gap, queue, id)
+	end
+	if stage_pre_cast(unit, ability, prio, lock_dur, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET, nil, nil, queue, id, false, nil) then
+		return true
+	end
+	Ability.CastNoTarget(ability, queue == true, false, true, id or "x6_next")
+	M.mark(unit, prio, ctx.now, lock_dur, false)
+	notify(unit, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET, ability, nil, id)
+	return true
+end
+
+function M.cast_target(unit, ability, target, prio, lock_dur, min_gap, queue, id)
+	if ability == nil or target == nil or not M.can_issue(unit, prio, ctx.now, min_gap, true) then return false end
+	if unit ~= nil and unit ~= ctx.me and ctx.me_player ~= nil then
+		return M.prepare(ctx.me_player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET, target, Vector(0, 0, 0), ability, unit, prio, lock_dur, min_gap, queue, id)
+	end
+	if stage_pre_cast(unit, ability, prio, lock_dur, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET, target, nil, queue, id, false, nil) then
+		return true
+	end
+	Ability.CastTarget(ability, target, queue == true, false, true, id or "x6_next")
+	M.mark(unit, prio, ctx.now, lock_dur, false)
+	notify(unit, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET, ability, target, id)
+	return true
+end
+
+function M.cast_position(unit, ability, pos, prio, lock_dur, min_gap, queue, id)
+	if ability == nil or pos == nil or not M.can_issue(unit, prio, ctx.now, min_gap, true) then return false end
+	if unit ~= nil and unit ~= ctx.me and ctx.me_player ~= nil then
+		return M.prepare(ctx.me_player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION, nil, pos, ability, unit, prio, lock_dur, min_gap, queue, id)
+	end
+	if stage_pre_cast(unit, ability, prio, lock_dur, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION, nil, pos, queue, id, false, nil) then
+		return true
+	end
+	Ability.CastPosition(ability, pos, queue == true, false, true, id or "x6_next", true)
+	M.mark(unit, prio, ctx.now, lock_dur, false)
+	notify(unit, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION, ability, nil, id)
+	return true
+end
+
+function M.attack(player, unit, target, prio, lock_dur, min_gap, queue, id)
+	if player == nil or unit == nil or target == nil or not M.can_issue(unit, prio, ctx.now, min_gap, false) then return false end
+	Player.AttackTarget(player, unit, target, queue == true, false, true, id or "x6_next", true)
+	M.mark(unit, prio, ctx.now, lock_dur, true)
+	notify(unit, Enum.UnitOrder.DOTA_UNIT_ORDER_ATTACK_TARGET, nil, target, id)
+	return true
+end
+
+function M.move(unit, pos, prio, lock_dur, min_gap, queue, id)
+	if unit == nil or pos == nil or not M.can_issue(unit, prio, ctx.now, min_gap, false) then return false end
+	NPC.MoveTo(unit, pos, queue == true, false, false, true, id or "x6_next", true)
+	M.mark(unit, prio, ctx.now, lock_dur, true)
+	notify(unit, Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION, nil, nil, id)
+	return true
+end
+
+function M.toggle(unit, ability, prio, lock_dur, min_gap, queue, id)
+	if ability == nil or not M.can_issue(unit, prio, ctx.now, min_gap, true) then return false end
+	Ability.Toggle(ability, queue == true, false, true, id or "x6_next")
+	M.mark(unit, prio, ctx.now, lock_dur, false)
+	notify(unit, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TOGGLE, ability, nil, id)
+	return true
+end
+
+function M.toggle_mod(unit, ability, prio, lock_dur, min_gap, queue, id)
+	if ability == nil or not M.can_issue(unit, prio, ctx.now, min_gap, true) then return false end
+	Ability.ToggleMod(ability, queue == true, false, true, id or "x6_next")
+	M.mark(unit, prio, ctx.now, lock_dur, false)
+	notify(unit, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TOGGLE_AUTO, ability, nil, id)
+	return true
+end
+
+function M.cast_vector_target(player, unit, ability, target, dir_pos, prio, lock_dur, min_gap, queue, id)
+	if pending_vec ~= nil then return false end
+	if player == nil or unit == nil or ability == nil or target == nil or dir_pos == nil or not M.can_issue(unit, prio, ctx.now, min_gap, true) then return false end
+	local tag = id or "x6_next"
+	if pre_cast ~= nil then pre_cast(unit, ability) end
+	Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_VECTOR_TARGET_POSITION, nil, dir_pos, ability, Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, unit, queue == true, false, false, true, tag, false)
+	pending_vec = {
+		fire_at = ctx.now + 0.055,
+		player = player,
+		unit = unit,
+		order_type = Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET,
+		target = target,
+		pos = Vector(0, 0, 0),
+		ability = ability,
+		prio = prio,
+		lock_dur = lock_dur or 0.14,
+		queue = queue == true,
+		tag = tag,
+	}
+	M.mark(unit, prio, ctx.now, math.max(lock_dur or 0.16, 0.14), false)
+	return true
+end
+
+function M.cast_vector_pos(player, unit, ability, start_pos, dir_pos, prio, lock_dur, min_gap, queue, id)
+	if pending_vec ~= nil then return false end
+	if player == nil or unit == nil or ability == nil or start_pos == nil or dir_pos == nil or not M.can_issue(unit, prio, ctx.now, min_gap, true) then return false end
+	local tag = id or "x6_next"
+	if pre_cast ~= nil then pre_cast(unit, ability) end
+	Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_VECTOR_TARGET_POSITION, nil, dir_pos, ability, Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, unit, queue == true, false, false, true, tag, false)
+	pending_vec = {
+		fire_at = ctx.now + 0.055,
+		player = player,
+		unit = unit,
+		order_type = Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION,
+		target = nil,
+		pos = start_pos,
+		ability = ability,
+		prio = prio,
+		lock_dur = lock_dur or 0.14,
+		queue = queue == true,
+		tag = tag,
+	}
+	M.mark(unit, prio, ctx.now, math.max(lock_dur or 0.16, 0.14), false)
+	return true
+end
+
+function M.cast_vector_tree(player, unit, ability, tree, dir_pos, prio, lock_dur, min_gap, queue, id)
+	if pending_vec ~= nil then return false end
+	if player == nil or unit == nil or ability == nil or tree == nil or dir_pos == nil or not M.can_issue(unit, prio, ctx.now, min_gap, true) then return false end
+	local tag = id or "x6_next"
+	if pre_cast ~= nil then pre_cast(unit, ability) end
+	Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_VECTOR_TARGET_POSITION, nil, dir_pos, ability, Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, unit, queue == true, false, false, true, tag, false)
+	pending_vec = {
+		fire_at = ctx.now + 0.055,
+		player = player,
+		unit = unit,
+		order_type = Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET_TREE,
+		target = tree,
+		pos = Vector(0, 0, 0),
+		ability = ability,
+		prio = prio,
+		lock_dur = lock_dur or 0.14,
+		queue = queue == true,
+		tag = tag,
+	}
+	M.mark(unit, prio, ctx.now, math.max(lock_dur or 0.16, 0.14), false)
+	return true
+end
+
+function M.prepare(player, order_type, target, pos, ability, unit, prio, lock_dur, min_gap, queue, id)
+	local is_cast = ability ~= nil
+	if player == nil or unit == nil or not M.can_issue(unit, prio, ctx.now, min_gap, is_cast) then return false end
+	if is_cast and order_type ~= Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TOGGLE_AUTO then
+		if stage_pre_cast(unit, ability, prio, lock_dur, order_type, target, pos, queue, id, true, player) then
+			return true
+		end
+	end
+	Player.PrepareUnitOrders(player, order_type, target, pos or Vector(0, 0, 0), ability, Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, unit, queue == true, false, false, true, id or "x6_next", true)
+	M.mark(unit, prio, ctx.now, lock_dur, not is_cast)
+	notify(unit, order_type, ability, target, id)
+	return true
+end
+
+function M.cast_tree(player, unit, ability, tree, prio, lock_dur, min_gap)
+	if ability == nil or tree == nil then return false end
+	return M.prepare(player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET_TREE, tree, Vector(0, 0, 0), ability, unit, prio, lock_dur, min_gap, false, "x6_cast_tree")
+end
+
+function M.toggle_auto(unit, ability, prio, lock_dur, min_gap, id)
+	if ability == nil or unit == nil or ctx.me_player == nil then return false end
+	return M.prepare(ctx.me_player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TOGGLE_AUTO, nil, Vector(0, 0, 0), ability, unit, prio, lock_dur, min_gap, false, id or "x6_toggle_auto")
+end
+
+function M.reset()
+	locks = {}
+	pending_vec = nil
+	pending_casts = {}
+end
+
+return M

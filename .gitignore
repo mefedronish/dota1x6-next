@@ -1,0 +1,14 @@
+# Ignore everything in the Umbrella root by default (binaries, logs, configs, assets, scripts, dumps)
+/*
+
+# Track only Dota 1x6 Next public script files
+!.gitignore
+!README.md
+!src/
+
+# Ignore caches & OS artifacts inside tracked folders
+**/__pycache__/
+**/graphify-out/
+*.pyc
+.DS_Store
+Thumbs.db

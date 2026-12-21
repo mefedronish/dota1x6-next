@@ -1,0 +1,361 @@
+{
+  "version": "0.4",
+  "build": 60,
+  "output": "dist/dota1x6_next.lua",
+  "deploy_target": "scripts/dota1x6_next.lua",
+  "entry": "main",
+  "modules": [
+    {
+      "id": "core.loc",
+      "path": "src/core/loc.lua"
+    },
+    {
+      "id": "core.cfg",
+      "path": "src/core/cfg.lua"
+    },
+    {
+      "id": "core.store",
+      "path": "src/core/store.lua"
+    },
+    {
+      "id": "core.item_icons",
+      "path": "src/core/item_icons.lua"
+    },
+    {
+      "id": "core.log",
+      "path": "src/core/log.lua"
+    },
+    {
+      "id": "core.ctx",
+      "path": "src/core/ctx.lua"
+    },
+    {
+      "id": "core.orders",
+      "path": "src/core/orders.lua"
+    },
+    {
+      "id": "core.net",
+      "path": "src/core/net.lua"
+    },
+    {
+      "id": "core.router",
+      "path": "src/core/router.lua"
+    },
+    {
+      "id": "core.recorder",
+      "path": "src/core/recorder.lua"
+    },
+    {
+      "id": "heroes.combat_core",
+      "path": "src/heroes/combat_core.lua"
+    },
+    {
+      "id": "core.farm_core",
+      "path": "src/core/farm_core.lua"
+    },
+    {
+      "id": "ui.hud_toggles",
+      "path": "src/ui/hud_toggles.lua"
+    },
+    {
+      "id": "ui.menu",
+      "path": "src/ui/menu.lua"
+    },
+    {
+      "id": "features.overlay",
+      "path": "src/features/overlay.lua"
+    },
+    {
+      "id": "features.lethal_hud",
+      "path": "src/features/lethal_hud.lua"
+    },
+    {
+      "id": "features.timers_hud",
+      "path": "src/features/timers_hud.lua"
+    },
+    {
+      "id": "features.dodger_db",
+      "path": "src/features/dodger_db.lua"
+    },
+    {
+      "id": "features.dodger_ui",
+      "path": "src/features/dodger_ui.lua"
+    },
+    {
+      "id": "features.dodger",
+      "path": "src/features/dodger.lua"
+    },
+    {
+      "id": "features.chain_control",
+      "path": "src/features/chain_control.lua"
+    },
+    {
+      "id": "features.purple_db",
+      "path": "src/features/purple_db.lua"
+    },
+    {
+      "id": "features.utility",
+      "path": "src/features/utility.lua"
+    },
+    {
+      "id": "features.armlet",
+      "path": "src/features/armlet.lua"
+    },
+    {
+      "id": "features.treads",
+      "path": "src/features/treads.lua"
+    },
+    {
+      "id": "features.autosave",
+      "path": "src/features/autosave.lua"
+    },
+    {
+      "id": "features.fow_radar",
+      "path": "src/features/fow_radar.lua"
+    },
+    {
+      "id": "features.meta_db",
+      "path": "src/features/meta_db.lua"
+    },
+    {
+      "id": "features.meta_advisor",
+      "path": "src/features/meta_advisor.lua"
+    },
+    {
+      "id": "heroes.universal",
+      "path": "src/heroes/universal.lua"
+    },
+    {
+      "id": "heroes.queenofpain",
+      "path": "src/heroes/queenofpain.lua"
+    },
+    {
+      "id": "heroes.arc_warden_farm",
+      "path": "src/heroes/arc_warden_farm.lua"
+    },
+    {
+      "id": "features.farm_hud",
+      "path": "src/features/farm_hud.lua"
+    },
+    {
+      "id": "heroes.arc_warden",
+      "path": "src/heroes/arc_warden.lua"
+    },
+    {
+      "id": "heroes.furion",
+      "path": "src/heroes/furion.lua"
+    },
+    {
+      "id": "heroes.razor",
+      "path": "src/heroes/razor.lua"
+    },
+    {
+      "id": "heroes.tinker",
+      "path": "src/heroes/tinker.lua"
+    },
+    {
+      "id": "heroes.zuus",
+      "path": "src/heroes/zuus.lua"
+    },
+    {
+      "id": "heroes.lina",
+      "path": "src/heroes/lina.lua"
+    },
+    {
+      "id": "heroes.skywrath_mage",
+      "path": "src/heroes/skywrath_mage.lua"
+    },
+    {
+      "id": "heroes.leshrac",
+      "path": "src/heroes/leshrac.lua"
+    },
+    {
+      "id": "heroes.monkey_king",
+      "path": "src/heroes/monkey_king.lua"
+    },
+    {
+      "id": "heroes.phantom_assassin",
+      "path": "src/heroes/phantom_assassin.lua"
+    },
+    {
+      "id": "heroes.drow_ranger",
+      "path": "src/heroes/drow_ranger.lua"
+    },
+    {
+      "id": "heroes.slark",
+      "path": "src/heroes/slark.lua"
+    },
+    {
+      "id": "heroes.bloodseeker",
+      "path": "src/heroes/bloodseeker.lua"
+    },
+    {
+      "id": "heroes.pudge",
+      "path": "src/heroes/pudge.lua"
+    },
+    {
+      "id": "heroes.legion_commander",
+      "path": "src/heroes/legion_commander.lua"
+    },
+    {
+      "id": "heroes.kunkka",
+      "path": "src/heroes/kunkka.lua"
+    },
+    {
+      "id": "heroes.muerta",
+      "path": "src/heroes/muerta.lua"
+    },
+    {
+      "id": "heroes.hoodwink",
+      "path": "src/heroes/hoodwink.lua"
+    },
+    {
+      "id": "heroes.ember_spirit",
+      "path": "src/heroes/ember_spirit.lua"
+    },
+    {
+      "id": "heroes.puck",
+      "path": "src/heroes/puck.lua"
+    },
+    {
+      "id": "heroes.nevermore",
+      "path": "src/heroes/nevermore.lua"
+    },
+    {
+      "id": "heroes.morphling",
+      "path": "src/heroes/morphling.lua"
+    },
+    {
+      "id": "heroes.invoker",
+      "path": "src/heroes/invoker.lua"
+    },
+    {
+      "id": "heroes.antimage",
+      "path": "src/heroes/antimage.lua"
+    },
+    {
+      "id": "heroes.juggernaut",
+      "path": "src/heroes/juggernaut.lua"
+    },
+    {
+      "id": "heroes.primal_beast",
+      "path": "src/heroes/primal_beast.lua"
+    },
+    {
+      "id": "heroes.crystal_maiden",
+      "path": "src/heroes/crystal_maiden.lua"
+    },
+    {
+      "id": "heroes.nyx_assassin",
+      "path": "src/heroes/nyx_assassin.lua"
+    },
+    {
+      "id": "heroes.huskar",
+      "path": "src/heroes/huskar.lua"
+    },
+    {
+      "id": "heroes.marci",
+      "path": "src/heroes/marci.lua"
+    },
+    {
+      "id": "heroes.mars",
+      "path": "src/heroes/mars.lua"
+    },
+    {
+      "id": "heroes.void_spirit",
+      "path": "src/heroes/void_spirit.lua"
+    },
+    {
+      "id": "heroes.alchemist",
+      "path": "src/heroes/alchemist.lua"
+    },
+    {
+      "id": "heroes.life_stealer",
+      "path": "src/heroes/life_stealer.lua"
+    },
+    {
+      "id": "heroes.skeleton_king",
+      "path": "src/heroes/skeleton_king.lua"
+    },
+    {
+      "id": "heroes.pangolier",
+      "path": "src/heroes/pangolier.lua"
+    },
+    {
+      "id": "heroes.ogre_magi",
+      "path": "src/heroes/ogre_magi.lua"
+    },
+    {
+      "id": "heroes.night_stalker",
+      "path": "src/heroes/night_stalker.lua"
+    },
+    {
+      "id": "heroes.abaddon",
+      "path": "src/heroes/abaddon.lua"
+    },
+    {
+      "id": "heroes.jakiro",
+      "path": "src/heroes/jakiro.lua"
+    },
+    {
+      "id": "heroes.centaur",
+      "path": "src/heroes/centaur.lua"
+    },
+    {
+      "id": "heroes.bane",
+      "path": "src/heroes/bane.lua"
+    },
+    {
+      "id": "heroes.bristleback",
+      "path": "src/heroes/bristleback.lua"
+    },
+    {
+      "id": "heroes.sniper",
+      "path": "src/heroes/sniper.lua"
+    },
+    {
+      "id": "heroes.troll_warlord",
+      "path": "src/heroes/troll_warlord.lua"
+    },
+    {
+      "id": "heroes.axe",
+      "path": "src/heroes/axe.lua"
+    },
+    {
+      "id": "heroes.enigma",
+      "path": "src/heroes/enigma.lua"
+    },
+    {
+      "id": "heroes.witch_doctor",
+      "path": "src/heroes/witch_doctor.lua"
+    },
+    {
+      "id": "heroes.sven",
+      "path": "src/heroes/sven.lua"
+    },
+    {
+      "id": "heroes.terrorblade",
+      "path": "src/heroes/terrorblade.lua"
+    },
+    {
+      "id": "heroes.broodmother",
+      "path": "src/heroes/broodmother.lua"
+    },
+    {
+      "id": "heroes.snapfire",
+      "path": "src/heroes/snapfire.lua"
+    },
+    {
+      "id": "heroes.sand_king",
+      "path": "src/heroes/sand_king.lua"
+    },
+    {
+      "id": "heroes.templar_assassin",
+      "path": "src/heroes/templar_assassin.lua"
+    },
+    {
+      "id": "main",
+      "path": "src/main.lua"
+    }
+  ]
+}

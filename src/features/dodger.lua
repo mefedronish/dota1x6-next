@@ -1,0 +1,1846 @@
+local cfg = use("core.cfg")
+local log = use("core.log")
+local net = use("core.net")
+local orders = use("core.orders")
+local ddb = use("features.dodger_db")
+local combat = use("heroes.combat_core")
+
+local M = {
+	watching_particles = false,
+}
+
+local K = {
+	ITEM_PFX = "it" .. "em_",
+	ITEM_SLOTS = { 0, 1, 2, 3, 4, 5, 16 },
+	MAX_PROJS = 24,
+	MAX_LINS = 24,
+	MAX_AOES = 24,
+	MAX_WINDUPS = 16,
+	SEG_STEPS = 20,
+	TWO_PI = math.pi * 2,
+	BLINK_ANGLES = { 0, 0.61, -0.61, 1.22, -1.22, 1.83, -1.83, 2.53, -2.53, math.pi },
+	SAFE_STATES = {
+		[Enum.ModifierState.MODIFIER_STATE_INVULNERABLE] = true,
+		[Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME] = true,
+		[Enum.ModifierState.MODIFIER_STATE_NIGHTMARED] = true,
+	},
+	REFLECT_MODS = {
+		modifier_antimage_counterspell = true,
+		modifier_antimage_counterspell_custom_active = true,
+	},
+	NO_THINK_STATES = {
+		[Enum.ModifierState.MODIFIER_STATE_STUNNED] = true,
+		[Enum.ModifierState.MODIFIER_STATE_HEXED] = true,
+		[Enum.ModifierState.MODIFIER_STATE_NIGHTMARED] = true,
+		[Enum.ModifierState.MODIFIER_STATE_FEARED] = true,
+		[Enum.ModifierState.MODIFIER_STATE_TAUNTED] = true,
+		[Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME] = true,
+		[Enum.ModifierState.MODIFIER_STATE_FROZEN] = true,
+	},
+	DISPEL = Enum.DispellableTypes,
+	UNDISPELLABLE_MODS = {
+		modifier_item_gungir_custom_leash = true,
+		modifier_item_alchemist_gold_khanda_break = true,
+		modifier_item_skypiercer_custom_steal_target = true,
+	},
+	FORCE_PURGABLE_MODS = {
+		modifier_item_alchemist_gold_khanda_root = true,
+	},
+}
+
+local modifier_state = Enum.ModifierState
+do
+	local mask = 0
+	local names = {
+		"MODIFIER_STATE_SILENCED",
+		"MODIFIER_STATE_ROOTED",
+		"MODIFIER_STATE_DISARMED",
+		"MODIFIER_STATE_TETHERED",
+		"MODIFIER_STATE_MUTED",
+		"MODIFIER_STATE_STUNNED",
+		"MODIFIER_STATE_HEXED",
+		"MODIFIER_STATE_FEARED",
+		"MODIFIER_STATE_NIGHTMARED",
+		"MODIFIER_STATE_FROZEN",
+		"MODIFIER_STATE_TAUNTED",
+	}
+	for i = 1, #names do
+		local v = modifier_state[names[i]]
+		if type(v) == "number" and v >= 0 and v < 64 then
+			mask = mask | (1 << v)
+		end
+	end
+	K.DISPEL_STATES = mask
+end
+
+local C = {
+	AOE_FILL = Color(235, 85, 75, 220),
+	LINE_WARN = Color(255, 165, 65, 220),
+	PROJ_WARN = Color(255, 95, 95, 230),
+	TEXT = Color(245, 245, 245, 255),
+}
+
+local ST = {
+	projs = {},
+	lins = {},
+	aoes = {},
+	windups = {},
+	delayed = {},
+	threats = {},
+	threat_count = 0,
+	phase_map = {},
+	handled = {},
+	handled_spell = {},
+	local_cd = {},
+	watch_particles = {},
+	watch_count = 0,
+	my_casts = {},
+	enemy_talents = {},
+	my_tools = {},
+	has_dispel_tool = false,
+	last_net_ver = -1,
+	next_tools_scan = 0,
+	next_prune_t = 0,
+	post_cast_until = 0,
+	pending_cast = {},
+	tool_state = {},
+	last_step_t = 0,
+	last_dispel_t = 0,
+	dispel_tried = {},
+	dispel_basic_keys = {},
+	dispel_basic_n = 0,
+	dispel_strong_keys = {},
+	dispel_strong_n = 0,
+	next_dispel_scan = 0,
+	last_now = 0,
+	tick_id = 0,
+	cast_seq = 0,
+	proj_seq = 0,
+	windup_seq = 0,
+	font = nil,
+}
+
+local F = {}
+
+function F.add_threat(tti)
+	local index = ST.threat_count + 1
+	local threat = ST.threats[index]
+	if threat == nil then
+		threat = {}
+		ST.threats[index] = threat
+	end
+	ST.threat_count = index
+	threat.tti = tti
+	return threat
+end
+
+function F.spell_key(source, id)
+	if source == nil or not Entity.IsEntity(source) then return nil end
+	return tostring(Entity.GetIndex(source)) .. ":" .. id
+end
+
+function F.is_allowed_source(src)
+	if src == nil then return true end
+	if not Entity.IsEntity(src) then return true end
+	if Entity.IsHero(src) then
+		return ddb.ALLOWED_UNITS[NPC.GetUnitName(src)] == true
+	end
+	return false
+end
+
+function F.unit_facing_dot(caster, tx, ty)
+	local cx, cy = Entity.GetAbsOriginXYZ(caster)
+	local dx = tx - cx
+	local dy = ty - cy
+	local d = math.sqrt(dx * dx + dy * dy)
+	if d < 1 then return 1.0, 0 end
+	local rot = Entity.GetRotation(caster)
+	local fwd = rot:GetForward()
+	local fx, fy = fwd.x, fwd.y
+	local fl = math.sqrt(fx * fx + fy * fy)
+	if fl < 0.001 then return 1.0, d end
+	return (dx / d) * (fx / fl) + (dy / d) * (fy / fl), d
+end
+
+function F.sync_enemy_talents()
+	if net.version == ST.last_net_ver then return end
+	ST.last_net_ver = net.version
+	local upg_all = net.data.upgrades
+	if type(upg_all) ~= "table" then return end
+	for k, entry in pairs(upg_all) do
+		local pid = tonumber(k)
+		if pid ~= nil and type(entry) == "table" and type(entry.upgrades) == "table" then
+			local rec = ST.enemy_talents[pid]
+			if rec == nil then
+				rec = { pierce = {}, cc = {}, fast = {} }
+				ST.enemy_talents[pid] = rec
+			else
+				for pk in pairs(rec.pierce) do rec.pierce[pk] = nil end
+				for ck in pairs(rec.cc) do rec.cc[ck] = nil end
+				for fk in pairs(rec.fast) do rec.fast[fk] = nil end
+			end
+			for tname, lvl in pairs(entry.upgrades) do
+				if (tonumber(lvl) or 0) > 0 then
+					local pa = ddb.TALENT_PIERCE[tname]
+					if pa ~= nil then
+						for sid in pairs(pa) do rec.pierce[sid] = true end
+					end
+					local ca = ddb.TALENT_CC[tname]
+					if ca ~= nil then
+						for sid in pairs(ca) do rec.cc[sid] = true end
+					end
+					local fa = ddb.TALENT_FAST[tname]
+					if fa ~= nil then
+						for sid in pairs(fa) do rec.fast[sid] = true end
+					end
+				end
+			end
+		end
+	end
+end
+
+function F.source_pierces_bkb(source, sp_id, base_bkb)
+	if not base_bkb then return true end
+	if source == nil or not Entity.IsEntity(source) then return false end
+	local pid = Hero.GetPlayerID(source)
+	if pid == nil or pid < 0 then return false end
+	local rec = ST.enemy_talents[pid]
+	return rec ~= nil and rec.pierce[sp_id] == true
+end
+
+function F.source_adds_cc(source, sp_id)
+	if source == nil or not Entity.IsEntity(source) then return false end
+	local pid = Hero.GetPlayerID(source)
+	if pid == nil or pid < 0 then return false end
+	local rec = ST.enemy_talents[pid]
+	return rec ~= nil and rec.cc[sp_id] == true
+end
+
+function F.source_fast_cast(source, sp_id)
+	if source == nil or not Entity.IsEntity(source) then return false end
+	local pid = Hero.GetPlayerID(source)
+	if pid == nil or pid < 0 then return false end
+	local rec = ST.enemy_talents[pid]
+	return rec ~= nil and rec.fast[sp_id] == true
+end
+
+function F.prune_handled(now)
+	if now < ST.next_prune_t then return end
+	ST.next_prune_t = now + 1.0
+	for k, exp in pairs(ST.handled) do
+		if now >= exp then ST.handled[k] = nil end
+	end
+	for k, exp in pairs(ST.handled_spell) do
+		if now >= exp then ST.handled_spell[k] = nil end
+	end
+	for k, exp in pairs(ST.local_cd) do
+		if now >= exp then ST.local_cd[k] = nil end
+	end
+	for k, exp in pairs(ST.dispel_tried) do
+		if now >= exp then ST.dispel_tried[k] = nil end
+	end
+	if ST.watch_count > 0 then
+		local cnt = 0
+		for k, rec in pairs(ST.watch_particles) do
+			if now > rec.start_t + 1.5 then
+				ST.watch_particles[k] = nil
+			else
+				cnt = cnt + 1
+			end
+		end
+		ST.watch_count = cnt
+		M.watching_particles = cnt > 0
+	end
+end
+
+function F.scan_my_tools(me, now)
+	if now < ST.next_tools_scan then return end
+	ST.next_tools_scan = now + 0.10
+	local tools = ST.my_tools
+	local n = 0
+	local mana = NPC.GetMana(me) or 0
+	ST.has_dispel_tool = false
+
+	for i = 1, #K.ITEM_SLOTS do
+		local it = NPC.GetItemByIndex(me, K.ITEM_SLOTS[i])
+		if it ~= nil and Item.IsItemEnabled(it) and Ability.IsReady(it) and Ability.IsActivated(it) and Ability.IsCastable(it, mana) then
+			local key = ddb.normalize_name(Ability.GetName(it))
+			local spec = ddb.TOOLS_ITEM[key]
+			if spec ~= nil then
+				if spec.dispel then ST.has_dispel_tool = true end
+				n = n + 1
+				local slot = tools[n]
+				if slot == nil then slot = {}; tools[n] = slot end
+				slot.ab = it
+				slot.ab_idx = Entity.GetIndex(it)
+				slot.slot_index = K.ITEM_SLOTS[i]
+				slot.name = key
+				slot.is_item = true
+				slot.spec = spec
+				slot.cast_point = Ability.GetCastPoint(it, true) or 0
+				slot.range = Ability.GetCastRange(it) or 0
+				slot.beh = Ability.GetBehavior(it, false) or 0
+			end
+		end
+	end
+
+	for idx = 0, 23 do
+		local ab = NPC.GetAbilityByIndex(me, idx)
+		if ab ~= nil and Ability.GetLevel(ab) > 0 and not Ability.IsHidden(ab) and not Ability.IsPassive(ab)
+			and Ability.IsReady(ab) and Ability.IsActivated(ab) and Ability.IsCastable(ab, mana) then
+			local raw = Ability.GetName(ab)
+			local spec = ddb.TOOLS_SPELL[raw]
+			local key = raw
+			if spec == nil then
+				key = ddb.normalize_name(raw)
+				spec = ddb.TOOLS_SPELL[key]
+			end
+			if spec ~= nil then
+				if spec.dispel then ST.has_dispel_tool = true end
+				n = n + 1
+				local slot = tools[n]
+				if slot == nil then slot = {}; tools[n] = slot end
+				slot.ab = ab
+				slot.ab_idx = Entity.GetIndex(ab)
+				slot.slot_index = idx
+				slot.name = key
+				slot.is_item = false
+				slot.spec = spec
+				slot.cast_point = Ability.GetCastPoint(ab, true) or 0
+				slot.range = Ability.GetCastRange(ab) or 0
+				slot.beh = Ability.GetBehavior(ab, false) or 0
+			end
+		end
+	end
+
+	for i = n + 1, #tools do
+		tools[i] = nil
+	end
+end
+
+function F.is_me_already_safe(me, threat)
+	for st_id in pairs(K.SAFE_STATES) do
+		if NPC.HasState(me, st_id) then return true end
+	end
+	if threat.bkb and not threat.pierces then
+		if NPC.HasState(me, Enum.ModifierState.MODIFIER_STATE_DEBUFF_IMMUNE) or NPC.HasState(me, Enum.ModifierState.MODIFIER_STATE_MAGIC_IMMUNE) then
+			return true
+		end
+	end
+	if threat.reflect then
+		if NPC.IsLinkensProtected(me) or NPC.IsMirrorProtected(me) or NPC.HasAnyModifier(me, K.REFLECT_MODS) then
+			return true
+		end
+		if NPC.HasModifier(me, K.ITEM_PFX .. "sphere_custom_block") or NPC.HasModifier(me, "modifier_" .. K.ITEM_PFX .. "mirror_shield_custom_block") then
+			return true
+		end
+		local it_sph = NPC.GetItem(me, K.ITEM_PFX .. "sphere_custom", true)
+		if it_sph ~= nil and Item.IsItemEnabled(it_sph) and Ability.IsReady(it_sph) then
+			return true
+		end
+		local it_mir = NPC.GetItem(me, K.ITEM_PFX .. "mirror_shield_custom", true)
+		if it_mir ~= nil and Item.IsItemEnabled(it_mir) and Ability.IsReady(it_mir) then
+			return true
+		end
+	end
+	return false
+end
+
+function F.is_point_safe_from_threat(px, py, threat, hull)
+	if threat.kind == "aoe" or threat.kind == "windup" then
+		local r = (threat.r or 300) + hull + 90
+		local dx = px - threat.src_x
+		local dy = py - threat.src_y
+		if (dx * dx + dy * dy) <= (r * r) then return false end
+	elseif threat.kind == "linear" and threat.dx ~= nil then
+		local rx = px - threat.hx
+		local ry = py - threat.hy
+		local proj = rx * threat.dx + ry * threat.dy
+		if proj >= -80 and proj <= (threat.max_dist or 1600) then
+			local cx = threat.hx + threat.dx * proj
+			local cy = threat.hy + threat.dy * proj
+			local ex = px - cx
+			local ey = py - cy
+			local r = (threat.r or 140) + hull + 100
+			if (ex * ex + ey * ey) <= (r * r) then return false end
+		end
+	elseif threat.kind == "phase" and threat.sp_r ~= nil and threat.sp_r < 5000 then
+		local r = threat.sp_r + hull + 90
+		local dx = px - threat.src_x
+		local dy = py - threat.src_y
+		if (dx * dx + dy * dy) <= (r * r) then return false end
+	end
+
+	local aoes = ST.aoes
+	for i = 1, #aoes do
+		local a = aoes[i]
+		local acfg = ddb.get_cfg(a.id)
+		if cfg.v.dodger.dodge_aoe and acfg ~= nil and acfg.en then
+			local r = (a.r or 300) + hull + 50
+			local dx = px - a.x
+			local dy = py - a.y
+			if (dx * dx + dy * dy) <= (r * r) then return false end
+		end
+	end
+	return true
+end
+
+function F.get_forward_xy(me)
+	local rot = Entity.GetRotation(me)
+	local fwd = rot:GetForward()
+	local fx, fy = fwd.x, fwd.y
+	local l = math.sqrt(fx * fx + fy * fy)
+	if l < 0.001 then return 1.0, 0.0 end
+	return fx / l, fy / l
+end
+
+function F.choose_blink_pos(ctx, tool, threat)
+	local me = ctx.me
+	local fx, fy = F.get_forward_xy(me)
+	local dist = math.min(tool.range > 0 and tool.range or 1000, 950)
+	local hull = NPC.GetPaddedCollisionRadius(me) or 27
+	local need_safe = (threat.kind == "aoe" or threat.kind == "linear" or threat.kind == "windup" or (threat.kind == "phase" and threat.sp_r ~= nil and threat.sp_r < 5000))
+
+	if not need_safe then
+		local px = ctx.me_x + fx * dist
+		local py = ctx.me_y + fy * dist
+		local pos = Vector(px, py, World.GetGroundZ(px, py) or ctx.me_z)
+		if F.is_point_safe_from_threat(px, py, threat, hull) then
+			return pos, 0
+		end
+	end
+
+	for i = 1, #K.BLINK_ANGLES do
+		local ang = K.BLINK_ANGLES[i]
+		local ca = math.cos(ang)
+		local sa = math.sin(ang)
+		local dx = fx * ca - fy * sa
+		local dy = fx * sa + fy * ca
+		local px = ctx.me_x + dx * dist
+		local py = ctx.me_y + dy * dist
+		if F.is_point_safe_from_threat(px, py, threat, hull) then
+			local pos = Vector(px, py, World.GetGroundZ(px, py) or ctx.me_z)
+			local tt = (i == 1) and 0 or (NPC.GetTimeToFacePosition(me, pos) or 0)
+			return pos, tt
+		end
+	end
+
+	return nil, 99
+end
+
+function F.find_enemy_in_range(ctx, rng)
+	local best = nil
+	local best_d = rng * rng
+	local mx, my = ctx.me_x, ctx.me_y
+	local enemies = ctx.enemies
+	for i = 1, #enemies do
+		local e = enemies[i]
+		local ex, ey = Entity.GetAbsOriginXYZ(e)
+		local d2 = (ex - mx) * (ex - mx) + (ey - my) * (ey - my)
+		if d2 <= best_d then
+			best_d = d2
+			best = e
+		end
+	end
+	return best
+end
+
+function F.execute_tool(ctx, tool, threat, blink_pos)
+	local me = ctx.me
+	local ab = tool.ab
+	local spec = tool.spec
+	local prio = orders.PRIO.DODGE
+
+	if spec.cast == "enemy_aoe" then
+		local rng = tool.range + (NPC.GetCastRangeBonus(me) or 0)
+		local target = F.find_enemy_in_range(ctx, rng)
+		if target ~= nil then
+			return orders.cast_position(me, ab, Entity.GetAbsOrigin(target), prio, 0.20, 0, false, "x6_dodger")
+		end
+		return false
+	end
+
+	local is_no_target = (tool.beh & Enum.AbilityBehavior.DOTA_ABILITY_BEHAVIOR_NO_TARGET) ~= 0
+	local is_unit_target = (tool.beh & Enum.AbilityBehavior.DOTA_ABILITY_BEHAVIOR_UNIT_TARGET) ~= 0
+	local is_point = (tool.beh & Enum.AbilityBehavior.DOTA_ABILITY_BEHAVIOR_POINT) ~= 0
+
+	if spec.cast == "no_target" or (spec.cast == "self_or_no" and is_no_target) or (spec.cast == "auto" and is_no_target) then
+		return orders.cast_no_target(me, ab, prio, 0.18, 0, false, "x6_dodger")
+	elseif spec.cast == "self_target" or (spec.cast == "self_or_no" and is_unit_target) then
+		return orders.cast_target(me, ab, me, prio, 0.18, 0, false, "x6_dodger")
+	elseif spec.cast == "point" or is_point then
+		local pos = blink_pos
+		if pos == nil then
+			pos = F.choose_blink_pos(ctx, tool, threat)
+		end
+		if pos == nil then return false end
+		return orders.cast_position(me, ab, pos, prio, 0.20, 0, false, "x6_dodger")
+	elseif is_no_target then
+		return orders.cast_no_target(me, ab, prio, 0.18, 0, false, "x6_dodger")
+	end
+	return false
+end
+
+function F.tool_allowed_by_spell(spec, scfg)
+	local cat = spec.cat
+	if cat == "blink" then return scfg.blink == true end
+	if cat == "reflect" then return scfg.reflect == true end
+	if cat == "invuln" then return scfg.invuln == true end
+	if cat == "banish" then return scfg.banish == true end
+	if cat == "bkb" then return scfg.bkb == true end
+	if cat == "dispel" then return scfg.dispel == true end
+	return true
+end
+
+function F.get_tool_state(ctx)
+	local st = ST.tool_state
+	local me = ctx.me
+	if st.now == ctx.now and st.unit == me then return st end
+	st.now, st.unit = ctx.now, me
+	st.mana = NPC.GetMana(me) or 0
+	st.stunned = false
+	for sid in pairs(K.NO_THINK_STATES) do
+		if NPC.HasState(me, sid) then st.stunned = true; break end
+	end
+	st.silenced = NPC.HasState(me, modifier_state.MODIFIER_STATE_SILENCED)
+	st.muted = NPC.HasState(me, modifier_state.MODIFIER_STATE_MUTED)
+	st.rooted = NPC.HasState(me, modifier_state.MODIFIER_STATE_ROOTED)
+	st.disarmed = NPC.HasState(me, modifier_state.MODIFIER_STATE_DISARMED)
+	return st
+end
+
+function F.tool_usable(t, dg, st)
+	local s = t.spec
+	if t.is_item then
+		if not dg.items or st.stunned or (st.muted and s.mute_dis) then return false end
+		if NPC.GetItemByIndex(st.unit, t.slot_index) ~= t.ab or not Item.IsItemEnabled(t.ab) then return false end
+	else
+		if not dg.spells or (st.stunned and not s.usable_stunned) or (st.silenced and s.sil_dis) then return false end
+		if NPC.GetAbilityByIndex(st.unit, t.slot_index) ~= t.ab or Ability.IsHidden(t.ab) then return false end
+	end
+	if (ST.local_cd[t.ab_idx] or 0) > st.now then return false end
+	if (st.rooted and s.root_dis) or (s.bkb and not dg.use_bkb) or ((s.blink or s.dash) and not dg.use_blink) then return false end
+	return Ability.IsReady(t.ab) and Ability.IsActivated(t.ab) and Ability.IsCastable(t.ab, st.mana)
+end
+
+function F.cast_response(ctx, tool, threat, blink_pos)
+	local ab = tool.ab
+	local charges = Ability.GetCurrentCharges(ab) or 0
+	if not F.execute_tool(ctx, tool, threat, blink_pos) then return false end
+	local now = ctx.now
+	local ping = ctx.ping or 0
+	local pending = ST.pending_cast
+	pending.ab = ab
+	pending.slot_index = tool.slot_index
+	pending.is_item = tool.is_item
+	pending.charges = charges
+	pending.threat_key = threat.key
+	pending.spell_key = threat.spell_key
+	local turn = blink_pos ~= nil and (NPC.GetTimeToFacePosition(ctx.me, blink_pos) or 0) or 0
+	pending.check_at = now + ping + math.max(0.10, tool.cast_point + turn + 0.06)
+	ST.post_cast_until = now + ping + 0.09
+	ST.local_cd[tool.ab_idx] = now + math.max(0.25, ping + 0.18)
+	ST.next_tools_scan = 0
+	return true
+end
+
+function F.check_pending_cast(ctx)
+	local pending = ST.pending_cast
+	local ab = pending.ab
+	if ab == nil then return true end
+	if ctx.now < pending.check_at then return false end
+	pending.ab = nil
+	local live_ab
+	if pending.is_item then live_ab = NPC.GetItemByIndex(ctx.me, pending.slot_index)
+	else live_ab = NPC.GetAbilityByIndex(ctx.me, pending.slot_index) end
+	if live_ab == ab and (not Ability.IsReady(ab) or Ability.IsInAbilityPhase(ab)
+		or (Ability.GetCurrentCharges(ab) or 0) < pending.charges) then return true end
+	if pending.threat_key then ST.handled[pending.threat_key] = nil end
+	if pending.spell_key then ST.handled_spell[pending.spell_key] = nil end
+	log.info("dodger cast unconfirmed", { threat = pending.threat_key or "dispel" })
+	return true
+end
+
+function F.pick_best_tool(ctx, dg, threat, lead)
+	local me = ctx.me
+	local st = F.get_tool_state(ctx)
+
+	local best = nil
+	local best_pos = nil
+	local best_cost = 999999
+	local tools = ST.my_tools
+	local scfg = threat.scfg
+	local is_zone = (threat.kind == "aoe" or threat.kind == "linear" or threat.kind == "windup")
+
+	for i = 1, #tools do
+		local t = tools[i]
+		local s = t.spec
+		if F.tool_allowed_by_spell(s, scfg) and F.tool_usable(t, dg, st) then
+			local counters = false
+			if threat.kind == "proj" then
+				local can_reflect = s.reflect and threat.reflect
+				if can_reflect or s.invul or (s.disjoint and threat.dodgeable) or (s.bkb and threat.bkb and not threat.pierces) or (s.phys and threat.phys) or (s.dmg and not threat.cc) then
+					counters = true
+				end
+			elseif is_zone then
+				if s.invul or s.blink or s.dash or (s.bkb and threat.bkb and not threat.pierces) or (s.dmg and not threat.cc) then
+					counters = true
+				end
+			elseif threat.kind == "phase" then
+				if (s.reflect and threat.reflect) or s.invul or s.blink or (s.bkb and threat.bkb and not threat.pierces) or (s.dmg and not threat.cc) then
+					counters = true
+				end
+			elseif threat.kind == "delayed" then
+				if s.invul or (s.bkb and threat.bkb and not threat.pierces) or (s.auto_dispel and threat.can_dispel) then
+					counters = true
+				end
+			end
+
+			if counters and s.cast == "enemy_aoe" then
+				counters = F.find_enemy_in_range(ctx, t.range + (NPC.GetCastRangeBonus(me) or 0)) ~= nil
+			end
+			if counters then
+				local turn_t = 0
+				local bpos = nil
+				if s.needs_turn then
+					bpos, turn_t = F.choose_blink_pos(ctx, t, threat)
+					if bpos == nil then counters = false end
+				elseif s.fwd_dash and (is_zone or (threat.kind == "phase" and threat.sp_r ~= nil and threat.sp_r < 5000)) then
+					local fx, fy = F.get_forward_xy(me)
+					local hull = NPC.GetPaddedCollisionRadius(me) or 27
+					local dx = ctx.me_x + fx * 550
+					local dy = ctx.me_y + fy * 550
+					if not F.is_point_safe_from_threat(dx, dy, threat, hull) then
+						counters = false
+					end
+				end
+
+				if counters then
+					local exec_t = t.cast_point + turn_t
+					local in_win = false
+					if s.iframe_dur ~= nil and not (threat.kind == "proj" and threat.dodgeable) then
+						if threat.kind == "phase" and threat.phase_no_iframe then
+							in_win = false
+						else
+							local max_tti = (ctx.ping or 0) + 0.033 + s.iframe_dur * 0.55 + exec_t
+							in_win = (threat.tti >= (exec_t + 0.005)) and (threat.tti <= max_tti)
+						end
+					else
+						local win = (threat.kind == "proj" and threat.dodgeable and s.disjoint_win) or (is_zone and s.aoe_win) or s.win
+						in_win = (threat.tti >= (exec_t + 0.015)) and (threat.tti <= (win + exec_t + lead))
+					end
+					if in_win then
+						if s.cost < best_cost then
+							best_cost = s.cost
+							best = t
+							best_pos = bpos
+						end
+					end
+				end
+			end
+		end
+	end
+	return best, best_pos
+end
+
+function F.try_sidestep(ctx, dg, threat, lead)
+	if not dg.use_sidestep or not threat.scfg.sidestep then return false end
+	if (ctx.now - ST.last_step_t) < 0.10 then return false end
+	if threat.esc_x == nil or threat.esc_y == nil then return false end
+	local me = ctx.me
+	if NPC.HasState(me, Enum.ModifierState.MODIFIER_STATE_ROOTED) then return false end
+	for sid in pairs(K.NO_THINK_STATES) do
+		if NPC.HasState(me, sid) then return false end
+	end
+	local ms = NPC.GetMoveSpeed(me) or 0
+	if ms < 50 then return false end
+	local dx = threat.esc_x - ctx.me_x
+	local dy = threat.esc_y - ctx.me_y
+	local walk_d = math.sqrt(dx * dx + dy * dy)
+	local walk_t = walk_d / ms
+	if walk_t + lead <= threat.tti then
+		local pos = Vector(threat.esc_x, threat.esc_y, World.GetGroundZ(threat.esc_x, threat.esc_y) or ctx.me_z)
+		if orders.move(me, pos, orders.PRIO.DODGE, 0.12, 0.06, false, "x6_dodger") then
+			ST.last_step_t = ctx.now
+			return true
+		end
+	end
+	return false
+end
+
+function F.update_projectiles(ctx, dt)
+	local projs = ST.projs
+	local now = ctx.now
+	local mx, my = ctx.me_x, ctx.me_y
+	local i = 1
+	while i <= #projs do
+		local p = projs[i]
+		if now > p.expire_t then
+			projs[i] = projs[#projs]
+			projs[#projs] = nil
+		else
+			local dx = mx - p.x
+			local dy = my - p.y
+			local d = math.sqrt(dx * dx + dy * dy)
+			local step = p.speed * dt
+			if d <= step + 28 then
+				projs[i] = projs[#projs]
+				projs[#projs] = nil
+			else
+				p.x = p.x + (dx / d) * step
+				p.y = p.y + (dy / d) * step
+				local h_until = ST.handled[p.key]
+				if h_until == nil or now >= h_until then
+					local scfg = ddb.get_cfg(p.id)
+					if scfg ~= nil and scfg.en then
+						local tti = d / math.max(1, p.speed)
+						local candidate = F.add_threat(tti)
+						candidate.kind = "proj"
+						candidate.key = p.key
+						candidate.id = p.id
+						candidate.spell_key = nil
+						candidate.scfg = scfg
+						candidate.bkb = p.bkb
+						candidate.pierces = p.pierces
+						candidate.reflect = p.reflect
+						candidate.phase_no_iframe = false
+						candidate.dodgeable = p.dodgeable
+						candidate.phys = p.phys
+						candidate.cc = p.cc
+						candidate.src_x = p.x
+						candidate.src_y = p.y
+						candidate.sp_r = nil
+						candidate.r = nil
+						candidate.hx = nil
+						candidate.hy = nil
+						candidate.dx = nil
+						candidate.dy = nil
+						candidate.max_dist = nil
+						candidate.esc_x = nil
+						candidate.esc_y = nil
+					end
+				end
+				i = i + 1
+			end
+		end
+	end
+end
+
+function F.update_linear(ctx, dg)
+	local lins = ST.lins
+	local now = ctx.now
+	local mx, my = ctx.me_x, ctx.me_y
+	local hull = NPC.GetPaddedCollisionRadius(ctx.me) or 27
+	local i = 1
+	while i <= #lins do
+		local lp = lins[i]
+		if now > lp.expire_t then
+			lins[i] = lins[#lins]
+			lins[#lins] = nil
+		else
+			local elapsed = now - lp.start_t
+			local hx = lp.ox + lp.vx * elapsed
+			local hy = lp.oy + lp.vy * elapsed
+			lp.hx = hx
+			lp.hy = hy
+			local rx = mx - hx
+			local ry = my - hy
+			local proj = rx * lp.dx + ry * lp.dy
+			local rem_dist = lp.max_dist - lp.speed * elapsed
+			if dg.dodge_linear and proj >= -lp.r and proj <= rem_dist + lp.r then
+				local cx = hx + lp.dx * proj
+				local cy = hy + lp.dy * proj
+				local px = mx - cx
+				local py = my - cy
+				local perp_d = math.sqrt(px * px + py * py)
+				local hit_r = lp.r + hull
+				lp.threat = perp_d <= hit_r
+				if lp.threat then
+					local h_until = ST.handled[lp.key]
+					if h_until == nil or now >= h_until then
+						local scfg = ddb.get_cfg(lp.id)
+						if scfg ~= nil and scfg.en then
+							local tti = math.max(0.01, proj / math.max(1, lp.speed))
+							local candidate = F.add_threat(tti)
+							local nx, ny
+							if perp_d > 1 then
+								nx = px / perp_d
+								ny = py / perp_d
+							else
+								nx = -lp.dy
+								ny = lp.dx
+							end
+							local need = (hit_r - perp_d) + 85
+							candidate.kind = "linear"
+							candidate.key = lp.key
+							candidate.id = lp.id
+							candidate.spell_key = nil
+							candidate.scfg = scfg
+							candidate.bkb = lp.bkb
+							candidate.pierces = lp.pierces
+							candidate.reflect = false
+							candidate.dodgeable = false
+							candidate.phys = lp.phys
+							candidate.cc = lp.cc
+							candidate.src_x = hx
+							candidate.src_y = hy
+							candidate.sp_r = nil
+							candidate.r = lp.r
+							candidate.hx = hx
+							candidate.hy = hy
+							candidate.dx = lp.dx
+							candidate.dy = lp.dy
+							candidate.max_dist = rem_dist
+							candidate.esc_x = mx + nx * need
+							candidate.esc_y = my + ny * need
+						end
+					end
+				end
+			else
+				lp.threat = false
+			end
+			i = i + 1
+		end
+	end
+end
+
+function F.update_aoes(ctx, dg)
+	local aoes = ST.aoes
+	local now = ctx.now
+	local mx, my = ctx.me_x, ctx.me_y
+	local hull = NPC.GetPaddedCollisionRadius(ctx.me) or 27
+	local i = 1
+	while i <= #aoes do
+		local a = aoes[i]
+		local alive_ent = (a.ent == nil) or Entity.IsEntity(a.ent)
+		if now > a.hit_t + 0.06 or not alive_ent then
+			aoes[i] = aoes[#aoes]
+			aoes[#aoes] = nil
+		else
+			if dg.dodge_aoe then
+				local h_until = ST.handled[a.key]
+				local hs_until = a.spell_key and ST.handled_spell[a.spell_key]
+				if (h_until == nil or now >= h_until) and (hs_until == nil or now >= hs_until) then
+					local scfg = ddb.get_cfg(a.id)
+					if scfg ~= nil and scfg.en then
+						local dx = mx - a.x
+						local dy = my - a.y
+						local d = math.sqrt(dx * dx + dy * dy)
+						local hit_r = a.r + hull
+						if d <= hit_r then
+							local tti = math.max(0.01, a.hit_t - now)
+							local candidate = F.add_threat(tti)
+							local nx, ny
+							if d > 1 then
+								nx = dx / d
+								ny = dy / d
+							else
+								nx, ny = 1, 0
+							end
+							local need = (hit_r - d) + 75
+							candidate.kind = "aoe"
+							candidate.key = a.key
+							candidate.id = a.id
+							candidate.spell_key = a.spell_key
+							candidate.scfg = scfg
+							candidate.bkb = a.bkb
+							candidate.pierces = a.pierces
+							candidate.reflect = false
+							candidate.dodgeable = false
+							candidate.phys = false
+							candidate.cc = a.cc
+							candidate.src_x = a.x
+							candidate.src_y = a.y
+							candidate.sp_r = nil
+							candidate.r = a.r
+							candidate.hx = nil
+							candidate.hy = nil
+							candidate.dx = nil
+							candidate.dy = nil
+							candidate.max_dist = nil
+							candidate.esc_x = mx + nx * need
+							candidate.esc_y = my + ny * need
+						end
+					end
+				end
+			end
+			i = i + 1
+		end
+	end
+end
+
+function F.update_windups(ctx, dg)
+	local list = ST.windups
+	local now = ctx.now
+	local mx, my = ctx.me_x, ctx.me_y
+	local hull = NPC.GetPaddedCollisionRadius(ctx.me) or 27
+	local i = 1
+	while i <= #list do
+		local w = list[i]
+		if now > w.hit_t + 0.06 or w.ent == nil or not Entity.IsEntity(w.ent) or not Entity.IsAlive(w.ent) or not NPC.HasModifier(w.ent, w.mname) then
+			list[i] = list[#list]
+			list[#list] = nil
+		else
+			local h_until = ST.handled[w.key]
+			local hs_until = w.spell_key and ST.handled_spell[w.spell_key]
+			if dg.dodge_aoe and (h_until == nil or now >= h_until) and (hs_until == nil or now >= hs_until) then
+				local scfg = ddb.get_cfg(w.id)
+				if scfg ~= nil and scfg.en then
+					local wx, wy = Entity.GetAbsOriginXYZ(w.ent)
+					local dx = mx - wx
+					local dy = my - wy
+					local d = math.sqrt(dx * dx + dy * dy)
+					local hit_r = w.r + hull
+					if d <= hit_r then
+						local tti = math.max(0.01, w.hit_t - now)
+						local candidate = F.add_threat(tti)
+						local nx, ny
+						if d > 1 then
+							nx = dx / d
+							ny = dy / d
+						else
+							nx, ny = 1, 0
+						end
+						local need = (hit_r - d) + 75
+						candidate.kind = "windup"
+						candidate.key = w.key
+						candidate.id = w.id
+						candidate.spell_key = w.spell_key
+						candidate.scfg = scfg
+						candidate.bkb = w.bkb
+						candidate.pierces = w.pierces
+						candidate.reflect = false
+						candidate.dodgeable = false
+						candidate.phys = false
+						candidate.cc = w.cc
+						candidate.src_x = wx
+						candidate.src_y = wy
+						candidate.sp_r = nil
+						candidate.r = w.r
+						candidate.hx = nil
+						candidate.hy = nil
+						candidate.dx = nil
+						candidate.dy = nil
+						candidate.max_dist = nil
+						candidate.esc_x = mx + nx * need
+						candidate.esc_y = my + ny * need
+					end
+				end
+			end
+			i = i + 1
+		end
+	end
+end
+
+function F.scan_cast_phases(ctx, dg)
+	ST.tick_id = ST.tick_id + 1
+	local tick = ST.tick_id
+	local enemies = ctx.enemies
+	local now = ctx.now
+	local mx, my = ctx.me_x, ctx.me_y
+
+	for i = 1, #enemies do
+		local e = enemies[i]
+		if ddb.ALLOWED_UNITS[NPC.GetUnitName(e)] then
+			local ex, ey = Entity.GetAbsOriginXYZ(e)
+			local d2 = (ex - mx) * (ex - mx) + (ey - my) * (ey - my)
+			if d2 <= 3240000 then
+				for idx = 0, 15 do
+					local ab = NPC.GetAbilityByIndex(e, idx)
+					if ab ~= nil and Ability.IsInAbilityPhase(ab) then
+						local raw = Ability.GetName(ab)
+						local sp = ddb.BY_PHASE[raw] or ddb.BY_PHASE[ddb.normalize_name(raw)]
+						if sp ~= nil and (dg.dodge_aoe or sp.reflect or (sp.kind ~= "aoe" and sp.r == nil)) then
+							local ab_idx = Entity.GetIndex(ab)
+							local rec = ST.phase_map[ab_idx]
+							if rec == nil then
+								ST.cast_seq = ST.cast_seq + 1
+								rec = { key = "c:" .. tostring(ST.cast_seq), spell_key = F.spell_key(e, sp.id), start_t = now, seen_tick = tick }
+								ST.phase_map[ab_idx] = rec
+							else
+								rec.seen_tick = tick
+							end
+
+							local tkey = rec.key
+							local h_until = ST.handled[tkey]
+							local hs_until = rec.spell_key and ST.handled_spell[rec.spell_key]
+							if (h_until == nil or now >= h_until) and (hs_until == nil or now >= hs_until) then
+								local scfg = ddb.get_cfg(sp.id)
+								if scfg ~= nil and scfg.en then
+									local in_danger = false
+									if sp.kind == "phase" and sp.r ~= nil then
+										in_danger = d2 <= (sp.r * sp.r)
+									elseif sp.rng ~= nil then
+										local dot, dist = F.unit_facing_dot(e, mx, my)
+										if dist <= sp.rng and dot >= math.cos(sp.cone or 0.5) then
+											in_danger = true
+										end
+									end
+									if in_danger then
+										local cst = Ability.GetCastStartTime(ab)
+										local tti
+										if cst ~= nil and cst > (now + 0.02) and cst <= (now + 3.0) then
+											tti = cst - now
+										else
+											local cp = Ability.GetCastPoint(ab, true) or 0.30
+											if F.source_fast_cast(e, sp.id) then
+												cp = math.min(cp, 0.15)
+											end
+											local start_t = (cst ~= nil and cst > 0 and cst <= (now + 0.02) and cst >= (now - 3.0)) and cst or rec.start_t
+											tti = math.max(0.01, (start_t + cp) - now)
+										end
+										tti = tti + (sp.extra_delay or 0)
+										local candidate = F.add_threat(tti)
+										local cc = sp.cc or F.source_adds_cc(e, sp.id)
+										candidate.kind = "phase"
+										candidate.key = tkey
+										candidate.id = sp.id
+										candidate.spell_key = rec.spell_key
+										candidate.scfg = scfg
+										candidate.bkb = sp.bkb
+										candidate.pierces = F.source_pierces_bkb(e, sp.id, sp.bkb)
+										candidate.reflect = sp.reflect
+										candidate.phase_no_iframe = sp.phase_no_iframe == true
+										candidate.dodgeable = false
+										candidate.phys = sp.phys
+										candidate.cc = cc
+										candidate.src_x = ex
+										candidate.src_y = ey
+										candidate.sp_r = (sp.kind == "phase") and sp.r or nil
+										candidate.r = nil
+										candidate.hx = nil
+										candidate.hy = nil
+										candidate.dx = nil
+										candidate.dy = nil
+										candidate.max_dist = nil
+										candidate.esc_x = nil
+										candidate.esc_y = nil
+									end
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	for k, rec in pairs(ST.phase_map) do
+		if rec.seen_tick ~= tick then
+			ST.phase_map[k] = nil
+		end
+	end
+end
+
+function F.update_delayed_debuffs(ctx)
+	local list = ST.delayed
+	local now = ctx.now
+	local me = ctx.me
+	local i = 1
+	while i <= #list do
+		local d = list[i]
+		if now > d.die_t + 0.1 or not NPC.HasModifier(me, d.mname) then
+			list[i] = list[#list]
+			list[#list] = nil
+		else
+			local h_until = ST.handled[d.key]
+			if h_until == nil or now >= h_until then
+				local scfg = ddb.get_cfg(d.id)
+				if scfg ~= nil and scfg.en then
+					local rem = d.die_t - now
+					if rem <= (d.lead + 0.12) then
+						local best = F.add_threat(math.max(0.01, rem))
+						best.kind = "delayed"
+						best.key = d.key
+						best.id = d.id
+						best.spell_key = nil
+						best.scfg = scfg
+						best.bkb = d.bkb
+						best.pierces = (d.pierces == true)
+						best.can_dispel = (d.can_dispel ~= false)
+						best.reflect = false
+						best.phase_no_iframe = false
+						best.dodgeable = false
+						best.phys = false
+						best.cc = true
+						best.src_x = ctx.me_x
+						best.src_y = ctx.me_y
+						best.sp_r = nil
+						best.r = nil
+						best.hx = nil
+						best.hy = nil
+						best.dx = nil
+						best.dy = nil
+						best.max_dist = nil
+						best.esc_x = nil
+						best.esc_y = nil
+					end
+				end
+			end
+			i = i + 1
+		end
+	end
+end
+
+function F.dispel_targets(me, now)
+	local basic, strong = nil, nil
+	local bn, sn = 0, 0
+	local bkeys = ST.dispel_basic_keys
+	local skeys = ST.dispel_strong_keys
+	local mods = NPC.GetModifiers(me)
+	for i = 1, #mods do
+		local mod = mods[i]
+		local name = Modifier.GetName(mod)
+		local mkey = name and (name .. ":" .. tostring(math.floor((Modifier.GetCreationTime(mod) or 0) * 10))) or nil
+		if (name == nil or not K.UNDISPELLABLE_MODS[name]) and (mkey == nil or (ST.dispel_tried[mkey] or 0) <= now) then
+			local sp = name and ddb.BY_DEBUFF[name]
+			local scfg = sp and ddb.get_cfg(sp.id)
+			if (scfg and scfg.en and scfg.dispel) or (not sp and Modifier.IsDebuff(mod)) then
+				local caster = Modifier.GetCaster(mod)
+				local die = Modifier.GetDieTime(mod) or -1
+				if (caster == nil or not Entity.IsEntity(caster) or not Entity.IsSameTeam(caster, me))
+					and (die < 0 or die > now + 0.18) then
+					local forced = (name ~= nil and K.FORCE_PURGABLE_MODS[name] == true)
+					local ab = Modifier.GetAbility(mod)
+					local dispel = K.DISPEL.SPELL_DISPELLABLE_NONE
+					if ab ~= nil then
+						dispel = Ability.GetDispellableType(ab, false) or K.DISPEL.SPELL_DISPELLABLE_NONE
+						if dispel == K.DISPEL.SPELL_DISPELLABLE_NONE then
+							dispel = Ability.GetDispellableType(ab, true) or K.DISPEL.SPELL_DISPELLABLE_NONE
+						end
+					end
+					if dispel ~= K.DISPEL.SPELL_DISPELLABLE_NO or forced then
+						local state = Modifier.GetState(mod) or 0
+						if sp ~= nil or forced or (state & K.DISPEL_STATES) ~= 0 then
+							if not forced and (dispel == K.DISPEL.SPELL_DISPELLABLE_YES_STRONG or (sp and sp.id == "it_sheepstick")) then
+								strong = name
+								if mkey ~= nil then
+									sn = sn + 1
+									skeys[sn] = mkey
+								end
+							elseif forced or dispel == K.DISPEL.SPELL_DISPELLABLE_YES or (sp and dispel == K.DISPEL.SPELL_DISPELLABLE_NONE) then
+								basic = name
+								if mkey ~= nil then
+									bn = bn + 1
+									bkeys[bn] = mkey
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	ST.dispel_basic_n = bn
+	ST.dispel_strong_n = sn
+	return basic, strong
+end
+
+function F.try_auto_dispel(ctx, dg)
+	local now = ctx.now
+	if not dg.auto_dispel or now < ST.next_dispel_scan or now - ST.last_dispel_t < 0.25 then return end
+	ST.next_dispel_scan = now + 0.10
+	if not ST.has_dispel_tool then return end
+	local me = ctx.me
+	if NPC.IsChannellingAbility(me) then return end
+	local basic, strong = F.dispel_targets(me, now)
+	if basic == nil and strong == nil then return end
+	local st = F.get_tool_state(ctx)
+	local in_combo = combat.is_combo_active(now)
+
+	local best = nil
+	local best_cost = 999999
+	local tools = ST.my_tools
+	for t_idx = 1, #tools do
+		local t = tools[t_idx]
+		local s = t.spec
+		local reserve_disperser = t.name == "disperser" and in_combo and not (st.silenced or st.rooted or st.disarmed)
+		local ok_kind = (basic ~= nil and s.auto_dispel == true) or (strong ~= nil and s.strong_dispel and s.auto_dispel == true)
+		if ok_kind and not reserve_disperser and F.tool_usable(t, dg, st) then
+			local cost = s.cost - (strong ~= nil and s.strong_dispel and 60 or 0)
+			if cost < best_cost then
+				best_cost = cost
+				best = t
+			end
+		end
+	end
+
+	if best ~= nil and F.cast_response(ctx, best, { src_x = ctx.me_x, src_y = ctx.me_y }, nil) then
+		ST.last_dispel_t = now
+		for i = 1, ST.dispel_basic_n do
+			ST.dispel_tried[ST.dispel_basic_keys[i]] = now + 1.5
+		end
+		if best.spec.strong_dispel then
+			for i = 1, ST.dispel_strong_n do
+				ST.dispel_tried[ST.dispel_strong_keys[i]] = now + 1.5
+			end
+		end
+		log.info("dispel", { debuff = (best.spec.strong_dispel and strong) or basic, tool = best.name })
+	end
+end
+
+function F.find_proj_by_particle(pname, full)
+	local has_p = type(pname) == "string" and pname ~= ""
+	local has_f = type(full) == "string" and full ~= ""
+	if has_p then
+		local sp = ddb.BY_PROJ_PARTICLE[pname]
+		if sp ~= nil then return sp end
+	end
+	if has_f then
+		local base = full:match("([^/\\]+)%.vpcf$") or full
+		local sp = ddb.BY_PROJ_PARTICLE[base]
+		if sp ~= nil then return sp end
+	end
+	if not has_p and not has_f then return nil end
+	for k, v in pairs(ddb.BY_PROJ_PARTICLE) do
+		if (has_p and pname:find(k, 1, true) ~= nil) or (has_f and full:find(k, 1, true) ~= nil) then
+			return v
+		end
+	end
+	return nil
+end
+
+function M.on_projectile(data)
+	local dg = cfg.v.dodger
+	if not dg.enabled or data == nil or data.target == nil then return end
+	local me = Heroes.GetLocal()
+	if me == nil or data.target ~= me or data.isAttack then return end
+	if data.source ~= nil and Entity.IsSameTeam(data.source, me) then return end
+
+	local sp = nil
+	if data.ability ~= nil then
+		local raw = Ability.GetName(data.ability)
+		if raw ~= nil and raw ~= "" then
+			sp = ddb.BY_PROJ[raw] or ddb.BY_PROJ[ddb.normalize_name(raw)]
+		end
+	end
+	if sp == nil then
+		sp = F.find_proj_by_particle(data.name, data.fullName)
+	end
+	if sp == nil then return end
+	if not sp.is_item and not F.is_allowed_source(data.source) then return end
+
+	local sx, sy = 0, 0
+	if data.source ~= nil and Entity.IsEntity(data.source) then
+		sx, sy = Entity.GetAbsOriginXYZ(data.source)
+	else
+		local mx, my = Entity.GetAbsOriginXYZ(me)
+		sx, sy = mx + 450, my
+	end
+
+	local now = GameRules.GetGameTime()
+	local speed = (data.moveSpeed and data.moveSpeed > 0) and data.moveSpeed or 1000
+	local exp = (data.expireTime and data.expireTime > now) and data.expireTime or (now + 6.0)
+	local h = data.handle
+	if h == nil or h == 0 then
+		ST.proj_seq = ST.proj_seq + 1
+		h = ST.proj_seq
+	end
+
+	if #ST.projs >= K.MAX_PROJS then
+		table.remove(ST.projs, 1)
+	end
+	ST.projs[#ST.projs + 1] = {
+		key = "p:" .. tostring(h),
+		id = sp.id,
+		x = sx,
+		y = sy,
+		speed = speed,
+		dodgeable = data.dodgeable ~= false,
+		expire_t = exp,
+		bkb = sp.bkb,
+		pierces = F.source_pierces_bkb(data.source, sp.id, sp.bkb),
+		reflect = sp.reflect,
+		phys = sp.phys,
+		cc = sp.cc or F.source_adds_cc(data.source, sp.id),
+	}
+end
+
+local function is_own_aoe_pos(px, py, now)
+	local casts = ST.my_casts
+	for i = #casts, 1, -1 do
+		local c = casts[i]
+		if now - c.t > 3.0 then
+			table.remove(casts, i)
+		else
+			local dx = px - c.x
+			local dy = py - c.y
+			if (dx * dx + dy * dy) <= 48400 then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+function M.on_order(data)
+	local dg = cfg.v.dodger
+	if not dg.enabled or not dg.dodge_aoe or data == nil or data.ability == nil then return true end
+	if data.order ~= Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION or data.position == nil then return true end
+	local me = Heroes.GetLocal()
+	if me == nil then return true end
+	if data.npc ~= nil and data.npc ~= me and not Entity.IsSameTeam(data.npc, me) then return true end
+	local aname = Ability.GetName(data.ability) or ""
+	if aname:find("meteor_hammer", 1, true) ~= nil
+		or aname:find("starforge", 1, true) ~= nil
+		or aname:find("gold_khanda", 1, true) ~= nil
+		or aname:find("chaos_meteor", 1, true) ~= nil then
+		local casts = ST.my_casts
+		if #casts >= 12 then table.remove(casts, 1) end
+		casts[#casts + 1] = { x = data.position.x, y = data.position.y, t = GameRules.GetGameTime() }
+	end
+	return true
+end
+
+function M.on_linear_projectile_create(data)
+	local dg = cfg.v.dodger
+	if not dg.enabled or not dg.dodge_linear or data == nil then return end
+	local me = Heroes.GetLocal()
+	if me == nil then return end
+	if data.source ~= nil and Entity.IsSameTeam(data.source, me) then return end
+	if not F.is_allowed_source(data.source) then return end
+	if data.origin == nil or data.velocity == nil then return end
+	if data.source == nil and is_own_aoe_pos(data.origin.x, data.origin.y, GameRules.GetGameTime()) then return end
+
+	local vx, vy = data.velocity.x, data.velocity.y
+	local speed = math.sqrt(vx * vx + vy * vy)
+	if speed < 50 then return end
+
+	local raw = data.name or data.fullName or ""
+	local sp = ddb.BY_LINEAR[raw] or ddb.BY_LINEAR[ddb.normalize_name(raw)]
+	if sp == nil then
+		for k, v in pairs(ddb.BY_LINEAR) do
+			if raw:find(k, 1, true) ~= nil then
+				sp = v
+				break
+			end
+		end
+	end
+	if sp == nil then return end
+
+	local max_dist = (data.distance and data.distance > 0) and data.distance or 1600
+	local now = GameRules.GetGameTime()
+	local dur = math.min(6.0, max_dist / speed + 0.15)
+	local h = data.handle
+	if h == nil or h == 0 then
+		ST.proj_seq = ST.proj_seq + 1
+		h = ST.proj_seq
+	end
+
+	if #ST.lins >= K.MAX_LINS then
+		table.remove(ST.lins, 1)
+	end
+	ST.lins[#ST.lins + 1] = {
+		handle = h,
+		key = "l:" .. tostring(h),
+		id = sp.id,
+		ox = data.origin.x,
+		oy = data.origin.y,
+		hx = data.origin.x,
+		hy = data.origin.y,
+		vx = vx,
+		vy = vy,
+		dx = vx / speed,
+		dy = vy / speed,
+		speed = speed,
+		max_dist = max_dist,
+		r = sp.r or 140,
+		bkb = sp.bkb,
+		pierces = F.source_pierces_bkb(data.source, sp.id, sp.bkb),
+		phys = sp.phys,
+		cc = sp.cc or F.source_adds_cc(data.source, sp.id),
+		start_t = now,
+		expire_t = now + dur,
+		threat = false,
+	}
+end
+
+function M.on_linear_projectile_destroy(data)
+	if data == nil or data.handle == nil then return end
+	local lins = ST.lins
+	for i = 1, #lins do
+		if lins[i].handle == data.handle then
+			lins[i] = lins[#lins]
+			lins[#lins] = nil
+			return
+		end
+	end
+end
+
+function F.resolve_die_t(modifier, now)
+	local die_t = Modifier.GetDieTime(modifier)
+	if die_t == nil or die_t <= now + 0.03 then
+		local ct = Modifier.GetCreationTime(modifier)
+		local dur = Modifier.GetDuration(modifier)
+		if ct ~= nil and dur ~= nil and ct > 0 and dur > 0.03 and dur <= 8.0 then
+			die_t = ct + dur
+		end
+	end
+	return die_t
+end
+
+function M.on_modifier_create(entity, modifier)
+	local dg = cfg.v.dodger
+	if not dg.enabled or entity == nil or modifier == nil then return end
+	local me = Heroes.GetLocal()
+	if me == nil then return end
+
+	local mname = Modifier.GetName(modifier)
+	if mname == nil or mname == "" then return end
+
+	if entity == me then
+		local caster = Modifier.GetCaster(modifier)
+		local sp_del = ddb.BY_DELAYED[mname]
+		if sp_del ~= nil then
+			if not sp_del.is_item and not F.is_allowed_source(caster) then return end
+			local now = GameRules.GetGameTime()
+			local die_t = F.resolve_die_t(modifier, now)
+			if die_t ~= nil and die_t > now + 0.03 then
+				ST.delayed[#ST.delayed + 1] = {
+					key = "d:" .. mname .. ":" .. tostring(math.floor(die_t * 10)),
+					id = sp_del.id,
+					mname = mname,
+					die_t = die_t,
+					bkb = sp_del.bkb,
+					pierces = (sp_del.bkb == false),
+					can_dispel = (sp_del.dispel ~= false),
+					lead = sp_del.lead or 0.25,
+				}
+				if cfg.v.core.debug then
+					Log.Write(string.format("[X6Dodger] delay_add %s rem=%.3f", sp_del.id, die_t - now))
+				end
+			end
+			return
+		end
+		return
+	end
+
+	if Entity.IsSameTeam(entity, me) then return end
+
+	if Entity.IsHero(entity) then
+		if not dg.dodge_aoe then return end
+		local sp_wu = ddb.BY_WINDUP[mname]
+		if sp_wu ~= nil and F.is_allowed_source(entity) then
+			local now = GameRules.GetGameTime()
+			local die_t = Modifier.GetDieTime(modifier)
+			local hit_t = (die_t ~= nil and die_t > now + 0.05 and die_t < now + 3.0) and die_t or (now + (sp_wu.delay or 0.50))
+			ST.windup_seq = ST.windup_seq + 1
+			if #ST.windups >= K.MAX_WINDUPS then
+				table.remove(ST.windups, 1)
+			end
+			ST.windups[#ST.windups + 1] = {
+				key = "w:" .. tostring(ST.windup_seq),
+				ent = entity,
+				id = sp_wu.id,
+				spell_key = F.spell_key(entity, sp_wu.id),
+				mname = mname,
+				r = sp_wu.r or 350,
+				bkb = sp_wu.bkb,
+				pierces = F.source_pierces_bkb(entity, sp_wu.id, sp_wu.bkb),
+				cc = sp_wu.cc or F.source_adds_cc(entity, sp_wu.id),
+				hit_t = hit_t,
+			}
+		end
+		return
+	end
+
+	if not dg.dodge_aoe then return end
+	local sp = ddb.BY_THINKER[mname]
+	if sp == nil then return end
+	local caster = Modifier.GetCaster(modifier)
+	if caster ~= nil and Entity.IsSameTeam(caster, me) then return end
+	if not sp.is_item and not F.is_allowed_source(caster) then return end
+
+	local ax, ay, az = Entity.GetAbsOriginXYZ(entity)
+	local now = GameRules.GetGameTime()
+	local die_t = F.resolve_die_t(modifier, now)
+	local def_delay = sp.delay or 0.45
+	local hit_t
+	if sp.use_die_t then
+		hit_t = (die_t ~= nil and die_t > now + 0.03 and die_t <= now + 8.0) and die_t or (now + def_delay)
+	else
+		hit_t = now + def_delay
+	end
+	local ent_idx = Entity.GetIndex(entity)
+	local akey = "a:" .. tostring(ent_idx) .. ":" .. mname
+
+	for i = 1, #ST.aoes do
+		local cur = ST.aoes[i]
+		local dx = cur.x - ax
+		local dy = cur.y - ay
+		if cur.key == akey or (cur.id == sp.id and (dx * dx + dy * dy) <= 900) then
+			cur.ent = entity
+			cur.spell_key = F.spell_key(caster, sp.id)
+			cur.x = ax
+			cur.y = ay
+			cur.z = az
+			cur.r = sp.r or cur.r
+			cur.pierces = F.source_pierces_bkb(caster, sp.id, sp.bkb)
+			cur.cc = sp.cc or F.source_adds_cc(caster, sp.id)
+			cur.hit_t = hit_t
+			return
+		end
+	end
+
+	if #ST.aoes >= K.MAX_AOES then
+		table.remove(ST.aoes, 1)
+	end
+	ST.aoes[#ST.aoes + 1] = {
+		key = akey,
+		ent = entity,
+		id = sp.id,
+		spell_key = F.spell_key(caster, sp.id),
+		x = ax,
+		y = ay,
+		z = az,
+		r = sp.r or 300,
+		bkb = sp.bkb,
+		pierces = F.source_pierces_bkb(caster, sp.id, sp.bkb),
+		cc = sp.cc or F.source_adds_cc(caster, sp.id),
+		hit_t = hit_t,
+	}
+	if cfg.v.core.debug then
+		Log.Write(string.format("[X6Dodger] aoe_add %s rem=%.3f def=%.2f die=%s", sp.id, hit_t - now, def_delay, tostring(sp.use_die_t)))
+	end
+end
+
+function M.on_particle_create(data)
+	local dg = cfg.v.dodger
+	if not dg.enabled or not dg.dodge_aoe or data == nil or data.index == nil then return end
+	local pname = data.name
+	local full = data.fullName
+	local is_meteor = (pname == "meteor_hammer_spell") or (type(full) == "string" and full:find("meteor_hammer_spell", 1, true) ~= nil)
+	local is_starforge = false
+	if not is_meteor then
+		if pname == "starforge_aoe" or pname == "gold_khanda_aoe" then
+			is_starforge = true
+		elseif type(full) == "string" then
+			is_starforge = (full:find("starforge_aoe", 1, true) ~= nil)
+				or (full:find("effect_starforge", 1, true) ~= nil)
+				or (full:find("gold_khanda_aoe", 1, true) ~= nil)
+		end
+	end
+	if not is_meteor and not is_starforge then return end
+	local me = Heroes.GetLocal()
+	if me == nil then return end
+	if data.entity ~= nil and Entity.IsEntity(data.entity) and Entity.IsSameTeam(data.entity, me) then return end
+	if data.entityForModifiers ~= nil and Entity.IsEntity(data.entityForModifiers) and Entity.IsSameTeam(data.entityForModifiers, me) then return end
+
+	if ST.watch_particles[data.index] == nil then
+		ST.watch_count = ST.watch_count + 1
+	end
+	if is_meteor then
+		ST.watch_particles[data.index] = {
+			mode = "meteor",
+			id = "it_meteor",
+			start_t = GameRules.GetGameTime(),
+			delay = 0.50,
+			r = 400,
+			ent = data.entity,
+		}
+	else
+		ST.watch_particles[data.index] = {
+			mode = "aoe_cp",
+			id = "it_starforge",
+			start_t = GameRules.GetGameTime(),
+			delay = 1.40,
+			r = 400,
+			has_pos = false,
+			x = 0,
+			y = 0,
+			z = 0,
+			ent = data.entity,
+		}
+	end
+	M.watching_particles = true
+end
+
+function M.on_particle_update(data)
+	if ST.watch_count == 0 or data == nil then return end
+	local rec = ST.watch_particles[data.index]
+	if rec == nil then return end
+	local cp = data.controlPoint
+	local pos = data.position
+	if pos == nil then return end
+
+	if rec.mode == "aoe_cp" then
+		if cp == 0 then
+			if rec.aoe_ref == nil and is_own_aoe_pos(pos.x, pos.y, rec.start_t) then
+				ST.watch_particles[data.index] = nil
+				ST.watch_count = math.max(0, ST.watch_count - 1)
+				M.watching_particles = ST.watch_count > 0
+				return
+			end
+			rec.x = pos.x
+			rec.y = pos.y
+			rec.z = pos.z
+			rec.has_pos = true
+			if rec.aoe_ref ~= nil then
+				rec.aoe_ref.x = pos.x
+				rec.aoe_ref.y = pos.y
+				rec.aoe_ref.z = pos.z
+			end
+		elseif cp == 1 and pos.x > 50 and pos.x <= 1500 then
+			rec.r = pos.x
+			if rec.aoe_ref ~= nil then
+				rec.aoe_ref.r = pos.x
+			end
+		elseif cp == 2 and pos.x > 0.15 and pos.x <= 5.0 then
+			rec.delay = math.max(0.05, pos.x - 0.1)
+			if rec.aoe_ref ~= nil then
+				rec.aoe_ref.hit_t = rec.start_t + rec.delay
+			end
+		end
+
+		if rec.has_pos and rec.aoe_ref == nil then
+			local hit_t = rec.start_t + rec.delay
+			for i = 1, #ST.aoes do
+				local cur = ST.aoes[i]
+				local dx = cur.x - rec.x
+				local dy = cur.y - rec.y
+				if cur.id == rec.id and (dx * dx + dy * dy) <= 900 then
+					cur.r = rec.r
+					cur.hit_t = hit_t
+					rec.aoe_ref = cur
+					return
+				end
+			end
+			if #ST.aoes >= K.MAX_AOES then
+				table.remove(ST.aoes, 1)
+			end
+			local entry = {
+				key = "pt:" .. tostring(data.index),
+				ent = nil,
+				id = rec.id,
+				x = rec.x,
+				y = rec.y,
+				z = rec.z,
+				r = rec.r,
+				bkb = true,
+				pierces = false,
+				cc = true,
+				hit_t = hit_t,
+			}
+			ST.aoes[#ST.aoes + 1] = entry
+			rec.aoe_ref = entry
+			if cfg.v.core.debug then
+				Log.Write(string.format("[X6Dodger] starforge_pt_add rem=%.3f r=%d", rec.delay, rec.r))
+			end
+		end
+		return
+	end
+
+	if cp == 2 and pos.x > 0.05 and pos.x <= 3.0 then
+		rec.delay = pos.x
+		if rec.aoe_ref ~= nil then
+			rec.aoe_ref.hit_t = rec.start_t + rec.delay
+		end
+	elseif cp == 1 then
+		if rec.aoe_ref == nil and is_own_aoe_pos(pos.x, pos.y, rec.start_t) then
+			ST.watch_particles[data.index] = nil
+			ST.watch_count = math.max(0, ST.watch_count - 1)
+			M.watching_particles = ST.watch_count > 0
+			return
+		end
+		local hit_t = rec.start_t + rec.delay
+		if rec.aoe_ref ~= nil then
+			rec.aoe_ref.x = pos.x
+			rec.aoe_ref.y = pos.y
+			rec.aoe_ref.z = pos.z
+			rec.aoe_ref.hit_t = hit_t
+		else
+			if #ST.aoes >= K.MAX_AOES then
+				table.remove(ST.aoes, 1)
+			end
+			local entry = {
+				key = "pt:" .. tostring(data.index),
+				ent = nil,
+				id = rec.id,
+				x = pos.x,
+				y = pos.y,
+				z = pos.z,
+				r = rec.r,
+				bkb = true,
+				pierces = false,
+				cc = true,
+				hit_t = hit_t,
+			}
+			ST.aoes[#ST.aoes + 1] = entry
+			rec.aoe_ref = entry
+			if cfg.v.core.debug then
+				Log.Write(string.format("[X6Dodger] meteor_add rem=%.3f r=%d", rec.delay, rec.r))
+			end
+		end
+	end
+end
+
+local function threat_order(a, b)
+	if a.tti ~= b.tti then return a.tti < b.tti end
+	if a.cc ~= b.cc then return a.cc == true end
+	return a.key < b.key
+end
+
+function M.on_update(ctx)
+	local dg = cfg.v.dodger
+	if not dg.enabled or not ctx.in_game or not ctx.me_alive or ctx.me == nil then return end
+
+	local now = ctx.now
+	local dt = ST.last_now > 0 and math.min(0.1, math.max(0.0, now - ST.last_now)) or 0.03
+	ST.last_now = now
+
+	F.sync_enemy_talents()
+	F.prune_handled(now)
+	F.scan_my_tools(ctx.me, now)
+	local allow_order = F.check_pending_cast(ctx) and now >= ST.post_cast_until
+
+	ST.threat_count = 0
+	F.update_projectiles(ctx, dt)
+	F.update_linear(ctx, dg)
+	F.update_aoes(ctx, dg)
+	F.update_windups(ctx, dg)
+	F.scan_cast_phases(ctx, dg)
+	F.update_delayed_debuffs(ctx)
+
+	if not allow_order then return end
+
+	local threats = ST.threats
+	for i = ST.threat_count + 1, #threats do threats[i] = nil end
+	if ST.threat_count > 1 then table.sort(threats, threat_order) end
+	local lead = (ctx.ping or 0) + 0.07
+	for i = 1, ST.threat_count do
+		local threat = threats[i]
+		if not F.is_me_already_safe(ctx.me, threat) then
+			if threat.esc_x ~= nil and F.try_sidestep(ctx, dg, threat, lead) then
+				log.info("dodge", { kind = threat.kind, spell = threat.id, tool = "sidestep", tti = string.format("%.2f", threat.tti) })
+				return
+			end
+			local tool, blink_pos = F.pick_best_tool(ctx, dg, threat, lead)
+			if tool ~= nil and F.cast_response(ctx, tool, threat, blink_pos) then
+				ST.handled[threat.key] = now + math.max(0.60, threat.tti + 0.45)
+				if threat.spell_key then ST.handled_spell[threat.spell_key] = now + 0.55 end
+				log.info("dodge", { kind = threat.kind, spell = threat.id, tool = tool.name, tti = string.format("%.2f", threat.tti) })
+				if cfg.v.core.debug then
+					Log.Write(string.format("[X6Dodger] %s %s tool=%s tti=%.3f ping=%.3f", threat.kind, threat.id, tool.name, threat.tti, ctx.ping or 0))
+				end
+				return
+			end
+		end
+	end
+
+	F.try_auto_dispel(ctx, dg)
+end
+
+local poly_pts = {}
+
+local function draw_world_circle(x, y, z, r, col)
+	local step = K.TWO_PI / K.SEG_STEPS
+	local count = 0
+	for i = 0, K.SEG_STEPS - 1 do
+		local a = i * step
+		local sp, vis = Render.WorldToScreen(Vector(x + math.cos(a) * r, y + math.sin(a) * r, z))
+		if vis then
+			count = count + 1
+			poly_pts[count] = sp
+		end
+	end
+	if count >= 3 then
+		for i = count + 1, #poly_pts do poly_pts[i] = nil end
+		Render.PolyLine(poly_pts, col, 2.0)
+	end
+end
+
+function M.on_draw(ctx)
+	local dg = cfg.v.dodger
+	if not dg.enabled or not dg.draw_debug or not ctx.in_game then return end
+	if #ST.aoes == 0 and #ST.windups == 0 and #ST.lins == 0 and #ST.projs == 0 then return end
+
+	if ST.font == nil then
+		ST.font = Render.LoadFont("MuseoSansEx", Enum.FontCreate.FONTFLAG_ANTIALIAS, Enum.FontWeight.BOLD)
+	end
+
+	local now = ctx.now
+	for i = 1, #ST.aoes do
+		local a = ST.aoes[i]
+		local scfg = ddb.get_cfg(a.id)
+		if scfg and scfg.en then
+			draw_world_circle(a.x, a.y, a.z, a.r, C.AOE_FILL)
+			local sp, vis = Render.WorldToScreen(Vector(a.x, a.y, a.z))
+			if vis then
+				local rem = math.max(0, a.hit_t - now)
+				Render.Text(ST.font, 12, string.format("%.1fs", rem), Vec2(sp.x - 10, sp.y - 6), C.TEXT)
+			end
+		end
+	end
+
+	for i = 1, #ST.windups do
+		local w = ST.windups[i]
+		if w.ent ~= nil and Entity.IsEntity(w.ent) then
+			local wx, wy, wz = Entity.GetAbsOriginXYZ(w.ent)
+			draw_world_circle(wx, wy, wz, w.r, C.AOE_FILL)
+		end
+	end
+
+	for i = 1, #ST.lins do
+		local lp = ST.lins[i]
+		if lp.threat then
+			local p0, v0 = Render.WorldToScreen(Vector(lp.hx, lp.hy, ctx.me_z))
+			local ex = lp.ox + lp.dx * lp.max_dist
+			local ey = lp.oy + lp.dy * lp.max_dist
+			local p1, v1 = Render.WorldToScreen(Vector(ex, ey, ctx.me_z))
+			if v0 and v1 then
+				Render.Line(p0, p1, C.LINE_WARN, 2.0)
+			end
+		end
+	end
+
+	if ctx.me_alive then
+		local mp, mv = Render.WorldToScreen(Vector(ctx.me_x, ctx.me_y, ctx.me_z))
+		if mv then
+			for i = 1, #ST.projs do
+				local p = ST.projs[i]
+				local pp, pv = Render.WorldToScreen(Vector(p.x, p.y, ctx.me_z))
+				if pv then
+					Render.Line(pp, mp, C.PROJ_WARN, 1.5)
+				end
+			end
+		end
+	end
+end
+
+function M.on_game_end()
+	ST.projs = {}
+	ST.lins = {}
+	ST.aoes = {}
+	ST.windups = {}
+	ST.delayed = {}
+	ST.threats = {}
+	ST.threat_count = 0
+	ST.phase_map = {}
+	ST.handled = {}
+	ST.handled_spell = {}
+	ST.local_cd = {}
+	ST.watch_particles = {}
+	ST.watch_count = 0
+	ST.my_casts = {}
+	M.watching_particles = false
+	ST.enemy_talents = {}
+	ST.my_tools = {}
+	ST.has_dispel_tool = false
+	ST.last_net_ver = -1
+	ST.next_tools_scan = 0
+	ST.next_prune_t = 0
+	ST.post_cast_until = 0
+	ST.pending_cast = {}
+	ST.tool_state = {}
+	ST.last_step_t = 0
+	ST.last_dispel_t = 0
+	ST.dispel_tried = {}
+	ST.next_dispel_scan = 0
+	ST.last_now = 0
+	ST.tick_id = 0
+	ST.cast_seq = 0
+	ST.proj_seq = 0
+	ST.windup_seq = 0
+end
+
+return M
