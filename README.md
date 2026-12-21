@@ -1,6 +1,6 @@
 # Dota 1x6 Next (RU)
 
-Модульный скрипт-пак с высоким FPS для кастомки **Dota 1x6** на **Umbrella (Dota 2)**. Полная поддержка **русского и английского** интерфейса.
+Модульный скрипт-пак с высоким FPS для кастомки **Dota 1x6** на **Umbrella (Dota 2)**
 
 ## Установка (из Releases)
 
@@ -29,7 +29,7 @@
 
 # Dota 1x6 Next (EN)
 
-Modular, high-FPS script pack for **Dota 1x6** on **Umbrella (Dota 2)** with full **English & Russian** UI support.
+Modular, high-FPS script pack for **Dota 1x6** on **Umbrella (Dota 2)**
 
 ## Installation (from Releases)
 
