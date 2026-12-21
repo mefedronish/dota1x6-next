@@ -1496,4 +1496,21 @@ function M.on_game_end()
 	ST.item_icons = {}
 end
 
+function M.set_db(new_db)
+	if type(new_db) ~= "table" or type(new_db.heroes) ~= "table" or type(new_db.hero_idx) ~= "table" or type(new_db.items) ~= "table" then
+		return false
+	end
+	DB = new_db
+	ST.last_sig = ""
+	ST.next_tick = 0
+	ST.pick_rows = {}
+	ST.pick_preview_items = {}
+	ST.match_view = nil
+	return true
+end
+
+function M.get_db_info()
+	return DB and DB.meta or nil
+end
+
 return M

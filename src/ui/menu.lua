@@ -204,6 +204,15 @@ local function build_core(v)
 		end
 		if hero_page ~= nil then hero_page:Open() end
 	end, "\u{f0e7}")
+	local updater = use("core.updater")
+	local w_upd_lbl = g_info:Label("x6_upd_script_lbl", "\u{f019}")
+	updater.bind_script_label(w_upd_lbl)
+	cfg.button(g_info, "x6_upd_script_btn", function()
+		updater.check_and_update_script()
+	end, "\u{f019}", "x6_upd_script_tip")
+	cfg.button(g_info, "x6_upd_meta_btn", function()
+		updater.update_meta_db()
+	end, "\u{f1c0}", "x6_upd_meta_tip")
 
 	add_refresh(function()
 		local on = v.core.enabled
@@ -618,6 +627,12 @@ local function build_meta(v)
 	deps[#deps + 1] = cfg.button(g_view, "x6_ma_reset_pos", function()
 		use("features.meta_advisor").reset_pos()
 	end, "\u{f0e2}", "x6_ma_reset_pos_tip")
+	local updater = use("core.updater")
+	local w_ma_db_lbl = g_view:Label("x6_upd_meta_lbl", "\u{f1c0}")
+	updater.bind_meta_label(w_ma_db_lbl)
+	cfg.button(g_view, "x6_ma_upd_db", function()
+		updater.update_meta_db()
+	end, "\u{f1c0}", "x6_ma_upd_db_tip")
 
 	add_refresh(function()
 		w_en:Disabled(not v.core.enabled)

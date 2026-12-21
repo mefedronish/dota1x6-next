@@ -1,6 +1,6 @@
 {
   "version": "0.4",
-  "build": 60,
+  "build": 63,
   "output": "dist/dota1x6_next.lua",
   "deploy_target": "scripts/dota1x6_next.lua",
   "entry": "main",
@@ -16,6 +16,10 @@
     {
       "id": "core.store",
       "path": "src/core/store.lua"
+    },
+    {
+      "id": "core.updater",
+      "path": "src/core/updater.lua"
     },
     {
       "id": "core.item_icons",
