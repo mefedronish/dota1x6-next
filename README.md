@@ -1,12 +1,12 @@
 # Dota 1x6 Next
 
-Модульный скрипт-пак для кастомки **Dota 1x6** на **Umbrella (Dota 2)** с высокой производительностью — активен только модуль текущего героя.
+Модульный скрипт-пак для кастомки **Dota 1x6** на **Umbrella (Dota 2)**
 
 ## Установка (из Releases)
 
 1. Скачайте файл `dota1x6_next.lua` из последнего релиза:
    https://github.com/mefedronish/dota1x6-next/releases/latest
-2. Скопируйте `dota1x6_next.lua` в папку `scripts` внутри директории Umbrella (обычно `%APPDATA%\<папка Umbrella>\scripts\dota1x6_next.lua`). Не добавляйте лишние `.lua` файлы рядом.
+2. Скопируйте `dota1x6_next.lua` в папку `scripts` внутри директории Umbrella (обычно `%APPDATA%\<папка Umbrella>\scripts\dota1x6_next.lua`).
 3. Запустите Dota 2 через Umbrella (если игра уже открыта, нажмите `F7` для перезагрузки скриптов).
 
 ## Где открыть меню
