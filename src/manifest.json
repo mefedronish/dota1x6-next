@@ -1,13 +1,25 @@
 {
   "version": "0.4",
-  "build": 69,
+  "build": 78,
   "output": "dist/dota1x6_next.lua",
   "deploy_target": "scripts/dota1x6_next.lua",
   "entry": "main",
   "modules": [
     {
+      "id": "core.loc_en",
+      "path": "src/core/loc_en.lua"
+    },
+    {
+      "id": "core.loc_ru",
+      "path": "src/core/loc_ru.lua"
+    },
+    {
       "id": "core.loc",
       "path": "src/core/loc.lua"
+    },
+    {
+      "id": "core.cfg_heroes",
+      "path": "src/core/cfg_heroes.lua"
     },
     {
       "id": "core.cfg",
@@ -64,6 +76,14 @@
     {
       "id": "ui.hud_toggles",
       "path": "src/ui/hud_toggles.lua"
+    },
+    {
+      "id": "ui.menu_hero_abilities",
+      "path": "src/ui/menu_hero_abilities.lua"
+    },
+    {
+      "id": "ui.menu_shared",
+      "path": "src/ui/menu_shared.lua"
     },
     {
       "id": "ui.menu",

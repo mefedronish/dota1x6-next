@@ -193,6 +193,7 @@ local fow_intel = {
 }
 
 local enemy_inv_sig = {}
+local enemy_ab_cache = {}
 local enemy_ps_track = {}
 
 local C_BLUE_ORB = Color(85, 175, 255, 255)
@@ -302,6 +303,8 @@ local function get_enemy_slot(idx)
 		cast_range = 0,
 		ab_count = 0,
 		it_count = 0,
+		meta_count = 0,
+		meta_parts = { {}, {}, {}, {} },
 		abilities = {},
 		items = {},
 	}
@@ -316,6 +319,8 @@ local function get_enemy_slot(idx)
 			charges = 0,
 			is_ult = false,
 			is_passive = false,
+			cd_txt = "",
+			ch_txt = "",
 		}
 	end
 	for i = 1, MAX_ITEMS do
@@ -326,6 +331,8 @@ local function get_enemy_slot(idx)
 			no_mana = false,
 			charges = 0,
 			is_neutral = false,
+			cd_txt = "",
+			ch_txt = "",
 		}
 	end
 	enemy_pool[idx] = slot
@@ -411,57 +418,120 @@ local function update_enemies(ctx, ov)
 			else
 				slot.cdr_pct = 0
 			end
+			local mn = 0
+			if ov.orb_progress then
+				if slot.orb_max_b > 0 then
+					mn = mn + 1
+					local mp = slot.meta_parts[mn]
+					mp.txt = string.format("B:%d/%d", slot.orb_blue, slot.orb_max_b)
+					mp.col = C_BLUE_ORB
+				end
+				if slot.orb_max_p > 0 then
+					mn = mn + 1
+					local mp = slot.meta_parts[mn]
+					mp.txt = string.format("P:%d/%d", slot.orb_purple, slot.orb_max_p)
+					mp.col = C_PURPLE_ORB
+				end
+			end
+			if ov.stats_cdr then
+				if slot.cdr_pct >= 5 then
+					mn = mn + 1
+					local mp = slot.meta_parts[mn]
+					mp.txt = string.format("CDR %d%%", slot.cdr_pct)
+					mp.col = C_CDR_TXT
+				end
+				if slot.cast_range >= 75 then
+					mn = mn + 1
+					local mp = slot.meta_parts[mn]
+					mp.txt = string.format("+%dCR", slot.cast_range)
+					mp.col = C_TEXT
+				end
+			end
+			slot.meta_count = mn
 			local mana = NPC.GetMana(h) or 0
 
 			local abc = 0
 			if show_ab then
-				for idx = 0, 23 do
-					local ab = NPC.GetAbilityByIndex(h, idx)
-					if ab ~= nil then
-						local name = Ability.GetName(ab)
-						if not should_skip_ability(ab, name) then
-							local lvl = Ability.GetLevel(ab)
-							local cd = Ability.GetCooldown(ab)
-							local cd_len = Ability.GetCooldownLength(ab)
-							local beh = Ability.GetBehavior(ab, false) or 0
-							local is_passive = Ability.IsPassive(ab)
-							local is_not_learnable = (beh & Enum.AbilityBehavior.DOTA_ABILITY_BEHAVIOR_NOT_LEARNABLE) ~= 0
-							local skip = false
-
-							if (Ability.IsInnate(ab) or Ability.IsInnatePassive(ab)) and cd <= 0 and cd_len <= 0 then
-								skip = true
-							elseif is_passive and is_not_learnable and cd <= 0 and cd_len <= 0 then
-								skip = true
-							end
-
-							if not skip then
-								local charges = Ability.GetCurrentCharges(ab) or 0
-								if lvl > 0 and cd <= 0.05 and charges == 0 then
-									local ch_cd = Ability.ChargeRestoreTimeRemaining(ab) or 0
-									if ch_cd > 0.05 then
-										cd = ch_cd
-										if cd_len < ch_cd then cd_len = ch_cd end
-									end
+				local hidx = Entity.GetIndex(h)
+				local ce = enemy_ab_cache[hidx]
+				if ce == nil then
+					ce = { next_t = 0, count = 0, list = {} }
+					enemy_ab_cache[hidx] = ce
+				end
+				if ctx.now >= ce.next_t then
+					ce.next_t = ctx.now + 1.0
+					local ln = 0
+					local list = ce.list
+					for idx = 0, 23 do
+						local ab = NPC.GetAbilityByIndex(h, idx)
+						if ab ~= nil then
+							local name = Ability.GetName(ab)
+							if not should_skip_ability(ab, name) then
+								local cd0 = Ability.GetCooldown(ab)
+								local cd_len0 = Ability.GetCooldownLength(ab)
+								local beh = Ability.GetBehavior(ab, false) or 0
+								local is_passive = Ability.IsPassive(ab)
+								local is_not_learnable = (beh & Enum.AbilityBehavior.DOTA_ABILITY_BEHAVIOR_NOT_LEARNABLE) ~= 0
+								local skip = false
+								if (Ability.IsInnate(ab) or Ability.IsInnatePassive(ab)) and cd0 <= 0 and cd_len0 <= 0 then
+									skip = true
+								elseif is_passive and is_not_learnable and cd0 <= 0 and cd_len0 <= 0 then
+									skip = true
 								end
-								local icon = get_ability_icon(name)
-								if icon > 0 or not is_not_learnable or cd > 0.05 then
-									abc = abc + 1
-									local dst = slot.abilities[abc]
-									local mc = Ability.GetManaCost(ab) or 0
-									local max_lvl = Ability.GetMaxLevel(ab)
-									dst.icon = icon
-									dst.lvl = lvl
-									dst.max_lvl = (max_lvl ~= nil and max_lvl > 0) and max_lvl or 4
-									dst.cd = cd
-									dst.cd_len = cd_len
-									dst.no_mana = (lvl > 0 and mc > 0 and mana < mc)
-									dst.charges = charges
-									dst.is_ult = Ability.IsUltimate(ab)
-									dst.is_passive = is_passive
-									if abc >= MAX_ABILITIES then break end
+								if not skip then
+									local icon = get_ability_icon(name)
+									if icon > 0 or not is_not_learnable or cd0 > 0.05 then
+										local max_lvl = Ability.GetMaxLevel(ab)
+										ln = ln + 1
+										local rc = list[ln]
+										if rc == nil then
+											rc = {}
+											list[ln] = rc
+										end
+										rc.ab = ab
+										rc.icon = icon
+										rc.max_lvl = (max_lvl ~= nil and max_lvl > 0) and max_lvl or 4
+										rc.is_ult = Ability.IsUltimate(ab)
+										rc.is_passive = is_passive
+										if ln >= MAX_ABILITIES then break end
+									end
 								end
 							end
 						end
+					end
+					for j = ln + 1, #list do list[j] = nil end
+					ce.count = ln
+				end
+				for ci = 1, ce.count do
+					local rc = ce.list[ci]
+					local ab = rc.ab
+					if ab ~= nil and Entity.IsAbility(ab) then
+						local lvl = Ability.GetLevel(ab)
+						local cd = Ability.GetCooldown(ab)
+						local cd_len = Ability.GetCooldownLength(ab)
+						local charges = Ability.GetCurrentCharges(ab) or 0
+						if lvl > 0 and cd <= 0.05 and charges == 0 then
+							local ch_cd = Ability.ChargeRestoreTimeRemaining(ab) or 0
+							if ch_cd > 0.05 then
+								cd = ch_cd
+								if cd_len < ch_cd then cd_len = ch_cd end
+							end
+						end
+						abc = abc + 1
+						local dst = slot.abilities[abc]
+						local mc = Ability.GetManaCost(ab) or 0
+						dst.icon = rc.icon
+						dst.lvl = lvl
+						dst.max_lvl = rc.max_lvl
+						dst.cd = cd
+						dst.cd_len = cd_len
+						dst.no_mana = (lvl > 0 and mc > 0 and mana < mc)
+						dst.charges = charges
+						dst.is_ult = rc.is_ult
+						dst.is_passive = rc.is_passive
+						dst.cd_txt = (cd > 0.05) and (cd >= 10 and tostring(math.ceil(cd)) or string.format("%.1f", cd)) or ""
+						dst.ch_txt = (charges > 0) and tostring(charges) or ""
+						if abc >= MAX_ABILITIES then break end
 					end
 				end
 			end
@@ -480,12 +550,15 @@ local function update_enemies(ctx, ov)
 							local dst = slot.items[itc]
 							local mc = Ability.GetManaCost(it) or 0
 							local has_ch = Item.RequiresCharges(it) or Item.IsStackable(it)
+							local charges = has_ch and (Item.GetCurrentCharges(it) or 0) or 0
 							dst.icon = get_item_icon(Ability.GetName(it))
 							dst.cd = cd
 							dst.cd_len = cd_len
 							dst.no_mana = (mc > 0 and mana < mc)
-							dst.charges = has_ch and (Item.GetCurrentCharges(it) or 0) or 0
+							dst.charges = charges
 							dst.is_neutral = (item_idx == 16)
+							dst.cd_txt = (cd > 0.05) and (cd >= 10 and tostring(math.ceil(cd)) or string.format("%.1f", cd)) or ""
+							dst.ch_txt = (charges > 0) and tostring(charges) or ""
 						end
 					end
 				end
@@ -700,7 +773,7 @@ function M.on_update(ctx)
 
 	local now = ctx.now
 	if now >= next_hero_scan then
-		next_hero_scan = now + 0.10
+		next_hero_scan = now + 0.15
 		update_enemies(ctx, ov)
 	end
 
@@ -738,8 +811,38 @@ local function fmt_mmss(sec)
 	return string.format("%d:%02d", m, r)
 end
 
+local ts_cache = {}
+local ts_count = 0
+
+local function text_size(font, fsize, txt)
+	local t1 = ts_cache[font]
+	if t1 == nil then
+		t1 = {}
+		ts_cache[font] = t1
+	end
+	local t2 = t1[fsize]
+	if t2 == nil then
+		t2 = {}
+		t1[fsize] = t2
+	end
+	local v = t2[txt]
+	if v ~= nil then return v end
+	if ts_count > 512 then
+		ts_cache = {}
+		ts_count = 0
+		t1 = {}
+		ts_cache[font] = t1
+		t2 = {}
+		t1[fsize] = t2
+	end
+	v = Render.TextSize(font, fsize, txt)
+	t2[txt] = v
+	ts_count = ts_count + 1
+	return v
+end
+
 local function draw_centered_text(font, fsize, txt, cx, cy, color)
-	local ts = Render.TextSize(font, fsize, txt)
+	local ts = text_size(font, fsize, txt)
 	local x = math.floor(cx - ts.x * 0.5 + 0.5)
 	local y = math.floor(cy - ts.y * 0.5 + 0.5)
 	Render.Text(font, fsize, txt, Vec2(x, y), color)
@@ -788,7 +891,7 @@ local function draw_abilities_row(entry, cx, top_y, sz)
 				local ratio = math.max(0.0, math.min(1.0, ab.cd / ab.cd_len))
 				Render.FilledRect(Vec2(cur_x + 1, iy + sz - 2), Vec2(cur_x + 1 + (sz - 2) * ratio, iy + sz), C_CD_BAR, 0, Enum.DrawFlags.None)
 			end
-			draw_centered_text(font_bold, fsize, fmt_cd(ab.cd), cur_x + sz * 0.5, iy + sz * 0.5, C_TEXT)
+			draw_centered_text(font_bold, fsize, ab.cd_txt, cur_x + sz * 0.5, iy + sz * 0.5, C_TEXT)
 		elseif ab.no_mana then
 			Render.FilledRect(p0, p1, C_NOMANA, 3, Enum.DrawFlags.RoundCornersAll)
 		end
@@ -797,9 +900,8 @@ local function draw_abilities_row(entry, cx, top_y, sz)
 		Render.Rect(p0, p1, border_col, 3, Enum.DrawFlags.RoundCornersAll, 1)
 
 		if ab.charges > 0 then
-			local ctxt = tostring(ab.charges)
-			local cs = Render.TextSize(font_bold, 9, ctxt)
-			Render.Text(font_bold, 9, ctxt, Vec2(cur_x + sz - cs.x - 1, iy + sz - cs.y + 1), C_TEXT)
+			local cs = text_size(font_bold, 9, ab.ch_txt)
+			Render.Text(font_bold, 9, ab.ch_txt, Vec2(cur_x + sz - cs.x - 1, iy + sz - cs.y + 1), C_TEXT)
 		end
 
 		local max_l = ab.max_lvl > 0 and ab.max_lvl or 4
@@ -856,7 +958,7 @@ local function draw_items_row(entry, cx, top_y, isz)
 
 		if on_cd then
 			Render.FilledRect(p0, p1, C_CD_MASK, rounding, Enum.DrawFlags.RoundCornersAll)
-			draw_centered_text(font_bold, fsize, fmt_cd(it.cd), cur_x + isz * 0.5, iy + isz * 0.5, C_TEXT)
+			draw_centered_text(font_bold, fsize, it.cd_txt, cur_x + isz * 0.5, iy + isz * 0.5, C_TEXT)
 		elseif it.no_mana then
 			Render.FilledRect(p0, p1, C_NOMANA, rounding, Enum.DrawFlags.RoundCornersAll)
 		end
@@ -865,9 +967,8 @@ local function draw_items_row(entry, cx, top_y, isz)
 		Render.Rect(p0, p1, bcol, rounding, Enum.DrawFlags.RoundCornersAll, 1)
 
 		if it.charges > 0 then
-			local ctxt = tostring(it.charges)
-			local cs = Render.TextSize(font_bold, 8, ctxt)
-			Render.Text(font_bold, 8, ctxt, Vec2(cur_x + isz - cs.x - 1, iy + isz - cs.y + 1), C_TEXT)
+			local cs = text_size(font_bold, 8, it.ch_txt)
+			Render.Text(font_bold, 8, it.ch_txt, Vec2(cur_x + isz - cs.x - 1, iy + isz - cs.y + 1), C_TEXT)
 		end
 
 		cur_x = cur_x + isz + gap
@@ -908,10 +1009,10 @@ local function draw_glyph_panel(ctx)
 
 	theme.draw_frame(x, y, panel_w, total_h, header_h, false, nil)
 
-	local gsz = Render.TextSize(font_fa, 11, "\u{f3ed}")
+	local gsz = text_size(font_fa, 11, "\u{f3ed}")
 	Render.Text(font_fa, 11, "\u{f3ed}", Vec2(x + 8, math.floor(y + (header_h - gsz.y) * 0.5)), C_TEXT)
 	local title = loc.t("x6_ov_glyph_title")
-	local tsz = Render.TextSize(font_bold, 11, title)
+	local tsz = text_size(font_bold, 11, title)
 	Render.Text(font_bold, 11, title, Vec2(x + 24, math.floor(y + (header_h - tsz.y) * 0.5)), C_TEXT)
 
 	local ry = y + header_h + 2
@@ -939,21 +1040,34 @@ local function draw_glyph_panel(ctx)
 
 		if row.cd > 0 and row.cd == glyph_base_cd and rem > 0 and (row.cd - rem) < glyph_duration then
 			local act_rem = glyph_duration - (row.cd - rem)
-			status_txt = string.format("%s %.1fs", active_pfx, math.max(0, act_rem))
+			local qk = math.floor(math.max(0, act_rem) * 10)
+			if row.q_key ~= qk or row.q_mode ~= 1 or row.q_pfx ~= active_pfx then
+				row.q_key = qk
+				row.q_mode = 1
+				row.q_pfx = active_pfx
+				row.status_txt = string.format("%s %.1fs", active_pfx, qk * 0.1)
+			end
+			status_txt = row.status_txt
 			status_col = C_ACTIVE
 			bar_ratio = math.max(0, math.min(1, act_rem / glyph_duration))
 		elseif rem <= 0 then
 			status_txt = ready_txt
 			status_col = C_READY
 		else
-			status_txt = fmt_mmss(rem)
+			local qk = math.ceil(rem)
+			if row.q_key ~= qk or row.q_mode ~= 2 then
+				row.q_key = qk
+				row.q_mode = 2
+				row.status_txt = fmt_mmss(qk)
+			end
+			status_txt = row.status_txt
 			status_col = C_GLYPH_CD
 			if row.cd > 0 then
 				bar_ratio = math.max(0, math.min(1, 1 - (rem / row.cd)))
 			end
 		end
 
-		local ssz = Render.TextSize(font_bold, 11, status_txt)
+		local ssz = text_size(font_bold, 11, status_txt)
 		Render.Text(font_bold, 11, status_txt, Vec2(x + panel_w - ssz.x - 8, math.floor(ry + (row_h - ssz.y) * 0.5 - 1)), status_col)
 
 		if bar_ratio > 0 then
@@ -969,50 +1083,18 @@ local function draw_glyph_panel(ctx)
 	end
 end
 
-local meta_parts = { {}, {}, {}, {} }
 local meta_widths = { 0, 0, 0, 0 }
 
 local function draw_meta_strip(entry, cx, top_y, ov)
-	local show_orb = ov.orb_progress and (entry.orb_max_b > 0 or entry.orb_max_p > 0)
-	local show_st = ov.stats_cdr and (entry.cdr_pct >= 5 or entry.cast_range >= 75)
-	if not show_orb and not show_st then return end
-
-	local pn = 0
-	if show_orb then
-		if entry.orb_max_b > 0 then
-			pn = pn + 1
-			local p = meta_parts[pn]
-			p.txt = string.format("B:%d/%d", entry.orb_blue, entry.orb_max_b)
-			p.col = C_BLUE_ORB
-		end
-		if entry.orb_max_p > 0 then
-			pn = pn + 1
-			local p = meta_parts[pn]
-			p.txt = string.format("P:%d/%d", entry.orb_purple, entry.orb_max_p)
-			p.col = C_PURPLE_ORB
-		end
-	end
-	if show_st then
-		if entry.cdr_pct >= 5 then
-			pn = pn + 1
-			local p = meta_parts[pn]
-			p.txt = string.format("CDR %d%%", entry.cdr_pct)
-			p.col = C_CDR_TXT
-		end
-		if entry.cast_range >= 75 then
-			pn = pn + 1
-			local p = meta_parts[pn]
-			p.txt = string.format("+%dCR", entry.cast_range)
-			p.col = C_TEXT
-		end
-	end
+	local pn = entry.meta_count
 	if pn == 0 then return end
+	local mp = entry.meta_parts
 
 	local pad = 5
 	local gap = 6
 	local total_w = pad * 2
 	for i = 1, pn do
-		local sz = Render.TextSize(font_bold, 10, meta_parts[i].txt)
+		local sz = text_size(font_bold, 10, mp[i].txt)
 		meta_widths[i] = sz.x
 		total_w = total_w + sz.x + (i > 1 and gap or 0)
 	end
@@ -1025,7 +1107,7 @@ local function draw_meta_strip(entry, cx, top_y, ov)
 
 	local cur_x = x0 + pad
 	for i = 1, pn do
-		Render.Text(font_bold, 10, meta_parts[i].txt, Vec2(cur_x, y0 + 2), meta_parts[i].col)
+		Render.Text(font_bold, 10, mp[i].txt, Vec2(cur_x, y0 + 2), mp[i].col)
 		cur_x = cur_x + meta_widths[i] + gap
 	end
 end
@@ -1150,7 +1232,10 @@ function M.on_game_end()
 	drag.active = false
 	team_map = {}
 	enemy_inv_sig = {}
+	enemy_ab_cache = {}
 	enemy_ps_track = {}
+	ts_cache = {}
+	ts_count = 0
 end
 
 return M

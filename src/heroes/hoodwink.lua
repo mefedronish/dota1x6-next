@@ -22,12 +22,48 @@ local ST = {
 }
 
 local function has_tree_near(pos, radius, now)
-	if ST.tree_pos ~= nil and (now - ST.tree_t) <= 1.6 and combat.dist2d(pos.x, pos.y, ST.tree_pos.x, ST.tree_pos.y) <= radius then
-		return true, ST.tree_pos
+	local best_pos = nil
+	local best_d = radius + 0.01
+
+	local temp = TempTrees.InRadius(pos, radius)
+	if temp ~= nil then
+		for i = 1, #temp do
+			local tr = temp[i]
+			if tr ~= nil then
+				local p = Entity.GetAbsOrigin(tr)
+				local d = combat.dist2d(pos.x, pos.y, p.x, p.y)
+				if d < best_d then
+					best_d = d
+					best_pos = p
+				end
+			end
+		end
 	end
+
 	local trees = Trees.InRadius(pos, radius, true)
-	if trees ~= nil and #trees > 0 then
-		return true, Entity.GetAbsOrigin(trees[1])
+	if trees ~= nil then
+		for i = 1, #trees do
+			local tr = trees[i]
+			if tr ~= nil and Tree.IsActive(tr) then
+				local p = Entity.GetAbsOrigin(tr)
+				local d = combat.dist2d(pos.x, pos.y, p.x, p.y)
+				if d < best_d then
+					best_d = d
+					best_pos = p
+				end
+			end
+		end
+	end
+
+	if ST.tree_pos ~= nil and (now - ST.tree_t) <= 2.2 then
+		local d = combat.dist2d(pos.x, pos.y, ST.tree_pos.x, ST.tree_pos.y)
+		if d < best_d then
+			best_pos = ST.tree_pos
+		end
+	end
+
+	if best_pos ~= nil then
+		return true, best_pos
 	end
 	return false, nil
 end
@@ -95,10 +131,11 @@ function M.on_update(ctx)
 				local cp = Ability.GetCastPoint(ab_w, true) or 0.2
 				local lead = combat.is_disabled(target) and 0.04 or math.min(0.55, cp + (dist / math.max(400, w_spd)) + ping)
 				local pred = combat.predict_pos(target, lead)
-				local near_tree, t_pos = has_tree_near(pred, math.max(80, w_rad - 15), now)
+				local search_r = math.max(120, w_rad * 2 - 45)
+				local near_tree, t_pos = has_tree_near(pred, search_r, now)
 				if near_tree or not hcfg.w_only_near_tree then
 					local cx, cy = pred.x, pred.y
-					if t_pos ~= nil then
+					if t_pos ~= nil and combat.dist2d(pred.x, pred.y, t_pos.x, t_pos.y) > math.max(60, w_rad - 30) then
 						cx = (pred.x + t_pos.x) * 0.5
 						cy = (pred.y + t_pos.y) * 0.5
 					end

@@ -1,3 +1,4 @@
+local log = use("core.log")
 local M = {}
 
 local ROUND_ALL = Enum.DrawFlags.RoundCornersAll
@@ -39,9 +40,10 @@ local function shift(c, d, a)
 	return Color(clamp255(c.r + d), clamp255(c.g + d), clamp255(c.b + d), a)
 end
 
-function M.refresh(now)
-	if now ~= nil and now < next_t then return end
-	next_t = (now or 0) + 2.0
+function M.refresh(_now)
+	local t = log.now()
+	if t < next_t then return end
+	next_t = t + 5.0
 	local C = M.C
 
 	local bg = Menu.Style("main_background")

@@ -55,8 +55,11 @@ local K = {
 
 local ST = {
 	phase_it = nil,
+	bottle_c = nil,
+	bottle_v = nil,
 	last_me = nil,
 	next_phase_scan = 0,
+	next_bottle_scan = 0,
 	next_snatch_t = 0,
 	next_sprout_t = 0,
 	next_bottle_t = 0,
@@ -103,7 +106,7 @@ local function try_snatch(me, c)
 	if not cfg.v.utility.enabled or not cfg.v.utility.snatch or c.now < ST.next_snatch_t or combat.is_combo_active(c.now) then
 		return false
 	end
-	ST.next_snatch_t = c.now + 0.08
+	ST.next_snatch_t = c.now + 0.12
 
 	if Runes.Count() > 0 then
 		local runes = Runes.GetAll()
@@ -189,8 +192,28 @@ local function try_sprout_escape(me, c)
 	return false
 end
 
+local function ensure_bottles(me, now)
+	if me ~= ST.last_me then
+		ST.last_me = me
+		ST.next_phase_scan = 0
+		ST.next_bottle_scan = 0
+		ST.phase_it = nil
+		ST.bottle_c = nil
+		ST.bottle_v = nil
+	end
+	if now >= ST.next_bottle_scan
+		or (ST.bottle_c ~= nil and not Entity.IsAbility(ST.bottle_c))
+		or (ST.bottle_v ~= nil and not Entity.IsAbility(ST.bottle_v)) then
+		ST.bottle_c = NPC.GetItem(me, K.ITEM_BOTTLE_CUSTOM, true)
+		ST.bottle_v = NPC.GetItem(me, K.ITEM_BOTTLE_VANILLA, true)
+		ST.next_bottle_scan = now + ((ST.bottle_c ~= nil or ST.bottle_v ~= nil) and 0.50 or 0.75)
+	end
+end
+
 local function try_bottle(me, c, icfg)
 	if not icfg.bottle_en or c.now < ST.next_bottle_t then return false end
+	ensure_bottles(me, c.now)
+	if ST.bottle_c == nil and ST.bottle_v == nil then return false end
 	if NPC.HasModifier(me, K.MOD_BOTTLE_CUSTOM) or NPC.HasModifier(me, K.MOD_BOTTLE_VANILLA) then
 		return false
 	end
@@ -202,7 +225,7 @@ local function try_bottle(me, c, icfg)
 	local mana_pct = mana * 100 / max_mana
 	local th = icfg.bottle_pct or 70
 
-	local bt_c = NPC.GetItem(me, K.ITEM_BOTTLE_CUSTOM, true)
+	local bt_c = ST.bottle_c
 	if bt_c ~= nil and Entity.IsAbility(bt_c) and Item.IsItemEnabled(bt_c) and Ability.IsReady(bt_c)
 		and (hp_pct <= th or mana_pct <= th) then
 		if orders.cast_no_target(me, bt_c, orders.PRIO.UTILITY, 0.03, 0.25, false, "x6_bottle") then
@@ -210,7 +233,7 @@ local function try_bottle(me, c, icfg)
 			return true
 		end
 	end
-	local bt_v = NPC.GetItem(me, K.ITEM_BOTTLE_VANILLA, true)
+	local bt_v = ST.bottle_v
 	if bt_v ~= nil and Entity.IsAbility(bt_v) and Item.IsItemEnabled(bt_v) and Ability.IsReady(bt_v)
 		and (Ability.GetCurrentCharges(bt_v) or 0) > 0 and NPC.HasModifier(me, K.MOD_FOUNTAIN)
 		and (hp_pct < 94 or mana_pct < 94) then
@@ -226,21 +249,30 @@ function M.on_update(c)
 	if not c.in_game or not c.me_alive or c.me == nil then return end
 	local icfg = cfg.v.items
 	local ucfg = cfg.v.utility
-	if not icfg.phase_en and not icfg.bottle_en
-		and not (ucfg.enabled and (ucfg.snatch or ucfg.sprout_escape)) then
+	local now = c.now
+	local need_sprout = ucfg.enabled and ucfg.sprout_escape and now >= ST.next_sprout_t and c.me_name ~= "npc_dota_hero_furion" and TempTrees.Count() > 0
+	local need_snatch = ucfg.enabled and ucfg.snatch and now >= ST.next_snatch_t and (Runes.Count() > 0 or PhysicalItems.Count() > 0)
+	local need_bottle = icfg.bottle_en and now >= ST.next_bottle_t and (c.me ~= ST.last_me or now >= ST.next_bottle_scan or ST.bottle_c ~= nil or ST.bottle_v ~= nil)
+	local need_phase = icfg.phase_en and NPC.IsRunning(c.me)
+	if not need_sprout and not need_snatch and not need_bottle and not need_phase then
 		return
 	end
 	if is_blocked(c.me) then return end
-	if try_sprout_escape(c.me, c) then return end
-	if try_snatch(c.me, c) then return end
-	if try_bottle(c.me, c, icfg) then return end
-	try_phase_boots(c.me, c, icfg)
+	if need_sprout and try_sprout_escape(c.me, c) then return end
+	if need_snatch and try_snatch(c.me, c) then return end
+	if need_bottle and try_bottle(c.me, c, icfg) then return end
+	if need_phase then
+		try_phase_boots(c.me, c, icfg)
+	end
 end
 
 function M.on_game_end()
 	ST.phase_it = nil
+	ST.bottle_c = nil
+	ST.bottle_v = nil
 	ST.last_me = nil
 	ST.next_phase_scan = 0
+	ST.next_bottle_scan = 0
 	ST.next_snatch_t = 0
 	ST.next_sprout_t = 0
 	ST.next_bottle_t = 0

@@ -1,23 +1,33 @@
 local cfg = use("core.cfg")
 local loc = use("core.loc")
 local store = use("core.store")
+local theme = use("ui.theme")
 local ddb = use("features.dodger_db")
 
 local M = {
 	open = false,
 }
 
+local ROUND_ALL = Enum.DrawFlags.RoundCornersAll
+local ROUND_NONE = Enum.DrawFlags.None
+local UV0 = Vec2(0, 0)
+local UV1 = Vec2(1, 1)
+
 local K = {
-	WIN_W = 790,
-	WIN_H = 510,
+	WIN_W = 840,
+	WIN_H = 540,
 	HDR_H = 34,
-	TAB_H = 28,
-	LEFT_W = 224,
+	TAB_H = 26,
+	FOOTER_H = 24,
+	LEFT_W = 228,
 	PAD = 10,
+	HERO_BAR_H = 38,
 	HERO_ROW_H = 30,
-	CARD_H = 68,
+	CARD_H = 74,
 	CARD_GAP = 6,
-	SCROLL_STEP = 38,
+	SCROLL_STEP = 40,
+	SW_W = 38,
+	SW_H = 18,
 	FILTERS = {
 		{ id = "match", lbl_key = "x6_dg_tab_match" },
 		{ id = "all", lbl_key = "x6_dg_tab_all" },
@@ -27,42 +37,46 @@ local K = {
 		{ id = "uni", raw = "UNI" },
 		{ id = "item", lbl_key = "x6_dg_tab_items" },
 	},
-	KIND_TAG = {
-		proj = "PROJ",
-		linear = "LINE",
-		aoe = "AOE",
-		phase = "CAST",
-		debuff = "DEBUFF",
-		delayed = "DELAY",
+	KIND_KEYS = {
+		proj = "x6_dg_kind_proj",
+		linear = "x6_dg_kind_linear",
+		aoe = "x6_dg_kind_aoe",
+		phase = "x6_dg_kind_phase",
+		debuff = "x6_dg_kind_debuff",
+		delayed = "x6_dg_kind_delayed",
+	},
+	CHIP_SPECS = {
+		{ opt = "sidestep", lbl_key = "x6_dg_chip_step", tip_key = "x6_dg_tip_step", icon = "boots", mode = "step" },
+		{ opt = "blink", lbl_key = "x6_dg_chip_blink", tip_key = "x6_dg_tip_blink", icon = "blink", mode = "no_deb_del" },
+		{ opt = "reflect", lbl_key = "x6_dg_chip_reflect", tip_key = "x6_dg_tip_reflect", icon = "lotus_orb", mode = "reflect" },
+		{ opt = "invuln", lbl_key = "x6_dg_chip_invuln", tip_key = "x6_dg_tip_invuln", icon = "manta", mode = "no_deb" },
+		{ opt = "banish", lbl_key = "x6_dg_chip_banish", tip_key = "x6_dg_tip_banish", icon = "cyclone", mode = "no_deb" },
+		{ opt = "bkb", lbl_key = "x6_dg_chip_bkb", tip_key = "x6_dg_tip_bkb", icon = "black_king_bar", mode = "bkb" },
+		{ opt = "dispel", lbl_key = "x6_dg_chip_dispel", tip_key = "x6_dg_tip_dispel", icon = "disperser", mode = "deb_del" },
 	},
 }
 
 local C = {
-	BG = Color(16, 18, 23, 242),
-	HDR = Color(22, 25, 32, 250),
-	PANE = Color(12, 14, 18, 220),
-	CARD = Color(24, 27, 35, 235),
-	CARD_OFF = Color(19, 21, 26, 185),
-	BORDER = Color(255, 255, 255, 32),
-	BORDER_SEL = Color(145, 130, 240, 210),
-	ROW_SEL = Color(78, 68, 135, 165),
-	ROW_HOV = Color(255, 255, 255, 16),
-	TAB_ON = Color(115, 98, 215, 225),
-	TAB_OFF = Color(255, 255, 255, 14),
-	CHIP_ON = Color(52, 148, 92, 225),
-	CHIP_OFF = Color(42, 46, 56, 215),
-	BTN_BG = Color(44, 48, 60, 230),
-	BTN_CLOSE = Color(185, 62, 62, 220),
-	TEXT = Color(240, 242, 247, 255),
-	MUTED = Color(155, 162, 175, 220),
-	GOLD = Color(240, 195, 75, 255),
-	WARN = Color(240, 125, 85, 255),
-	GREEN = Color(111, 214, 111, 255),
 	WHITE = Color(255, 255, 255, 255),
+	KNOB = Color(242, 244, 248, 255),
+	HOV = Color(255, 255, 255, 16),
+	SW_OFF = Color(48, 52, 62, 235),
+	PILL_ON_BG = Color(28, 72, 44, 210),
+	PILL_ON_BD = Color(86, 218, 128, 195),
+	PILL_OFF_BG = Color(16, 18, 23, 210),
+	PILL_OFF_BD = Color(255, 255, 255, 26),
+	PILL_HOV_BD = Color(255, 255, 255, 85),
+	CLOSE_HOV = Color(205, 58, 58, 235),
+	BADGE_BG = Color(255, 255, 255, 16),
+	LEG_BG = Color(88, 66, 18, 190),
+	LEG_BD = Color(248, 200, 74, 150),
+	PIERCE_BG = Color(98, 26, 26, 200),
+	PIERCE_BD = Color(235, 86, 86, 165),
+	SCROLL_TRK = Color(255, 255, 255, 14),
+	SCROLL_THM = Color(255, 255, 255, 70),
+	STATUS_ON_BG = Color(24, 68, 40, 210),
+	STATUS_OFF_BG = Color(82, 26, 26, 210),
 }
-
-local UV0 = Vec2(0, 0)
-local UV1 = Vec2(1, 1)
 
 local ST = {
 	pos_loaded = false,
@@ -72,6 +86,7 @@ local ST = {
 	dx = 0,
 	dy = 0,
 	filter = "all",
+	filter_picked = false,
 	last_filter = nil,
 	next_list_t = 0,
 	sel_hero = "antimage",
@@ -88,13 +103,19 @@ local ST = {
 	f_fa = 0,
 	hero_icons = {},
 	spell_icons = {},
+	cat_icons = {},
+	tip_title = nil,
+	tip_desc = nil,
+	tip_warn = nil,
+	btn_specs = {
+		{ rect = { 0, 0, 0, 0 }, lbl_key = "x6_dg_btn_reset", tip_key = "x6_dg_tip_reset", w = 68, is_primary = false },
+		{ rect = { 0, 0, 0, 0 }, lbl_key = "x6_dg_btn_all_off", tip_key = "x6_dg_tip_all_off", w = 74, is_primary = false },
+		{ rect = { 0, 0, 0, 0 }, lbl_key = "x6_dg_btn_all_on", tip_key = "x6_dg_tip_all_on", w = 68, is_primary = true },
+	},
 	rects = {
 		close = { 0, 0, 0, 0 },
 		left = { 0, 0, 0, 0 },
 		right = { 0, 0, 0, 0 },
-		all_on = { 0, 0, 0, 0 },
-		all_off = { 0, 0, 0, 0 },
-		reset = { 0, 0, 0, 0 },
 		tabs = {},
 		heroes = {},
 		spells = {},
@@ -151,6 +172,14 @@ function F.spell_icon(sp)
 	return h
 end
 
+function F.cat_icon(opt, icon_name)
+	local cached = ST.cat_icons[opt]
+	if cached ~= nil then return cached end
+	local h = F.load_valid_image("panorama/images/items/" .. icon_name .. "_png.vtex_c")
+	ST.cat_icons[opt] = h
+	return h
+end
+
 function F.ensure_pos(screen)
 	if not ST.pos_loaded then
 		ST.pos_loaded = true
@@ -201,9 +230,12 @@ function F.build_hero_list(ctx)
 			return
 		end
 	end
+	F.refresh_match_heroes(ctx)
+	if not ST.filter_picked and ST.match_count > 0 then
+		ST.filter = "match"
+	end
 	ST.last_filter = ST.filter
 	ST.next_list_t = now + 1.0
-	F.refresh_match_heroes(ctx)
 	local out = ST.hero_list
 	local n = 0
 	local flt = ST.filter
@@ -248,6 +280,16 @@ function F.count_enabled(hero_id)
 	return on, #list
 end
 
+function F.count_total_enabled()
+	local spells = ddb.SPELLS
+	local on = 0
+	for i = 1, #spells do
+		local c = ddb.CFG[spells[i].id]
+		if c and c.en then on = on + 1 end
+	end
+	return on, #spells
+end
+
 function F.in_rect(mx, my, r)
 	return mx >= r[1] and mx <= (r[1] + r[3]) and my >= r[2] and my <= (r[2] + r[4])
 end
@@ -256,10 +298,115 @@ function F.set_rect(r, x, y, w, h)
 	r[1], r[2], r[3], r[4] = x, y, w, h
 end
 
-function F.draw_btn(x, y, w, h, bg, txt, tcol, fnt, fsize, round)
-	Render.FilledRect(Vec2(x, y), Vec2(x + w, y + h), bg, round or 5, Enum.DrawFlags.RoundCornersAll)
-	local sz = Render.TextSize(fnt, fsize, txt)
-	Render.Text(fnt, fsize, txt, Vec2(math.floor(x + (w - sz.x) * 0.5), math.floor(y + (h - sz.y) * 0.5)), tcol)
+function F.set_tip(title, desc, warn)
+	ST.tip_title = title
+	ST.tip_desc = desc
+	ST.tip_warn = warn
+end
+
+function F.chip_visible(cs, sp)
+	local mode = cs.mode
+	local k = sp.kind
+	if mode == "step" then
+		return k == "aoe" or k == "linear"
+	elseif mode == "no_deb_del" then
+		return k ~= "debuff" and k ~= "delayed"
+	elseif mode == "reflect" then
+		return sp.reflect == true
+	elseif mode == "no_deb" then
+		return k ~= "debuff"
+	elseif mode == "bkb" then
+		return sp.bkb and k ~= "debuff"
+	elseif mode == "deb_del" then
+		return k == "debuff" or k == "delayed"
+	end
+	return false
+end
+
+function F.chip_global_off(opt, dg)
+	if opt == "sidestep" then
+		return not dg.use_sidestep
+	elseif opt == "blink" then
+		return not dg.use_blink
+	elseif opt == "bkb" then
+		return not dg.use_bkb
+	elseif opt == "dispel" then
+		return not dg.auto_dispel
+	end
+	return not dg.items and not dg.spells
+end
+
+function F.draw_scrollbar(x, y, h, scroll, max_scroll)
+	if max_scroll <= 0 then return end
+	local bar_w = 4
+	local track_h = h - 8
+	if track_h < 20 then return end
+	local ty = y + 4
+	Render.FilledRect(Vec2(x, ty), Vec2(x + bar_w, ty + track_h), C.SCROLL_TRK, 2, ROUND_ALL)
+	local ratio = track_h / (track_h + max_scroll)
+	local thumb_h = math.max(24, math.floor(track_h * ratio))
+	local thumb_y = ty + math.floor((track_h - thumb_h) * (scroll / max_scroll))
+	Render.FilledRect(Vec2(x, thumb_y), Vec2(x + bar_w, thumb_y + thumb_h), C.SCROLL_THM, 2, ROUND_ALL)
+end
+
+function F.draw_toggle(x, y, on, hov, tc)
+	local w = K.SW_W
+	local h = K.SW_H
+	local track = on and tc.accent or C.SW_OFF
+	Render.FilledRect(Vec2(x, y), Vec2(x + w, y + h), track, 9, ROUND_ALL)
+	if hov then
+		Render.Rect(Vec2(x, y), Vec2(x + w, y + h), C.PILL_HOV_BD, 9, ROUND_ALL, 1)
+	else
+		Render.Rect(Vec2(x, y), Vec2(x + w, y + h), on and tc.accent or tc.bd, 9, ROUND_ALL, 1)
+	end
+	local kx = on and (x + w - 16) or (x + 2)
+	local ky = y + 2
+	Render.FilledRect(Vec2(kx, ky), Vec2(kx + 14, ky + 14), C.KNOB, 7, ROUND_ALL)
+end
+
+function F.draw_tooltip(mx, my, screen, tc)
+	local title = ST.tip_title
+	if title == nil then return end
+	local desc = ST.tip_desc
+	local warn = ST.tip_warn
+	local pad_x = 10
+	local pad_y = 7
+	local tsz = Render.TextSize(ST.f_bold, 11, title)
+	local max_w = tsz.x
+	local h = pad_y * 2 + tsz.y
+	local dsz, wsz
+	if desc ~= nil and desc ~= "" then
+		dsz = Render.TextSize(ST.f_reg, 11, desc)
+		if dsz.x > max_w then max_w = dsz.x end
+		h = h + 4 + dsz.y
+	end
+	if warn ~= nil and warn ~= "" then
+		wsz = Render.TextSize(ST.f_bold, 10, warn)
+		if wsz.x > max_w then max_w = wsz.x end
+		h = h + 4 + wsz.y
+	end
+	local w = max_w + pad_x * 2 + 2
+	local tx = mx + 14
+	local ty = my + 16
+	if (tx + w) > (screen.x - 8) then tx = mx - w - 10 end
+	if (ty + h) > (screen.y - 8) then ty = my - h - 10 end
+	if tx < 6 then tx = 6 end
+	if ty < 6 then ty = 6 end
+
+	Render.FilledRect(Vec2(tx, ty), Vec2(tx + w, ty + h), tc.hdr, 5, ROUND_ALL)
+	Render.FilledRect(Vec2(tx + 1, ty + 3), Vec2(tx + 3, ty + h - 3), warn and tc.warn or tc.accent, 1, ROUND_ALL)
+	Render.Rect(Vec2(tx, ty), Vec2(tx + w, ty + h), tc.bd, 5, ROUND_ALL, 1)
+
+	local cy = ty + pad_y
+	Render.Text(ST.f_bold, 11, title, Vec2(tx + pad_x + 2, cy), tc.t1)
+	cy = cy + tsz.y + 4
+	if dsz ~= nil then
+		Render.Text(ST.f_reg, 11, desc, Vec2(tx + pad_x + 2, cy), tc.t2)
+		cy = cy + dsz.y + 4
+	end
+	if wsz ~= nil then
+		Render.Text(ST.f_bold, 10, warn, Vec2(tx + pad_x + 2, cy), tc.warn)
+	end
 end
 
 function M.toggle()
@@ -270,32 +417,56 @@ function M.set_open(val)
 	M.open = val == true
 	if M.open then
 		ST.next_list_t = 0
+		ST.last_filter = nil
 	else
 		ST.drag = false
+		ST.tip_title = nil
+		ST.tip_desc = nil
+		ST.tip_warn = nil
 	end
 end
 
 function M.on_frame(ctx)
 	if not M.open then return end
 	F.ensure_fonts()
+	theme.refresh(ctx and ctx.now or nil)
+	local tc = theme.C
+	local dg = cfg.v.dodger
 	F.build_hero_list(ctx)
+
+	ST.tip_title = nil
+	ST.tip_desc = nil
+	ST.tip_warn = nil
 
 	local screen = Render.ScreenSize()
 	F.ensure_pos(screen)
 	local x, y = ST.x, ST.y
 	local w, h = K.WIN_W, K.WIN_H
+	local mx, my = Input.GetCursorPos()
 
-	Render.FilledRect(Vec2(x, y), Vec2(x + w, y + h), C.BG, 8, Enum.DrawFlags.RoundCornersAll)
-	Render.FilledRect(Vec2(x, y), Vec2(x + w, y + K.HDR_H), C.HDR, 8, Enum.DrawFlags.RoundCornersTop)
-	Render.Rect(Vec2(x, y), Vec2(x + w, y + h), C.BORDER, 8, Enum.DrawFlags.RoundCornersAll, 1)
+	theme.draw_frame(x, y, w, h, K.HDR_H, false, nil)
 
-	Render.Text(ST.f_fa, 13, "\u{f3ed}", Vec2(x + 12, y + 10), C.GOLD)
-	Render.Text(ST.f_bold, 13, loc.t("x6_dg_win_title"), Vec2(x + 32, y + 9), C.TEXT)
+	Render.Text(ST.f_fa, 13, "\u{f3ed}", Vec2(x + 12, y + 10), tc.accent)
+	local title_txt = loc.t("x6_dg_win_title")
+	Render.Text(ST.f_bold, 13, title_txt, Vec2(x + 32, y + 9), tc.t1)
+	local t_w = Render.TextSize(ST.f_bold, 13, title_txt).x
+
+	local dg_on = cfg.v.core.enabled and dg.enabled
+	local st_txt = loc.t(dg_on and "x6_dg_status_on" or "x6_dg_status_off")
+	local st_sz = Render.TextSize(ST.f_bold, 10, st_txt)
+	local st_x = x + 44 + t_w
+	local st_w = st_sz.x + 16
+	Render.FilledRect(Vec2(st_x, y + 8), Vec2(st_x + st_w, y + 26), dg_on and C.STATUS_ON_BG or C.STATUS_OFF_BG, 9, ROUND_ALL)
+	Render.Text(ST.f_bold, 10, st_txt, Vec2(st_x + 8, y + 11), dg_on and tc.ok or tc.danger)
 
 	local cx = x + w - 30
 	local cy = y + 6
 	F.set_rect(ST.rects.close, cx, cy, 22, 22)
-	F.draw_btn(cx, cy, 22, 22, C.BTN_CLOSE, "X", C.WHITE, ST.f_bold, 11, 5)
+	local close_hov = F.in_rect(mx, my, ST.rects.close)
+	Render.FilledRect(Vec2(cx, cy), Vec2(cx + 22, cy + 22), close_hov and C.CLOSE_HOV or tc.btn, 4, ROUND_ALL)
+	Render.Rect(Vec2(cx, cy), Vec2(cx + 22, cy + 22), tc.bd, 4, ROUND_ALL, 1)
+	local xsz = Render.TextSize(ST.f_bold, 11, "X")
+	Render.Text(ST.f_bold, 11, "X", Vec2(math.floor(cx + (22 - xsz.x) * 0.5), math.floor(cy + (22 - xsz.y) * 0.5)), close_hov and C.WHITE or tc.t2)
 
 	local ty = y + K.HDR_H + 8
 	local tx = x + K.PAD
@@ -303,65 +474,77 @@ function M.on_frame(ctx)
 	for i = 1, #K.FILTERS do
 		local flt = K.FILTERS[i]
 		local lbl = flt.raw or loc.t(flt.lbl_key)
+		if flt.id == "match" and ST.match_count > 0 then
+			lbl = lbl .. " (" .. tostring(ST.match_count) .. ")"
+		end
 		local tsz = Render.TextSize(ST.f_bold, 11, lbl)
-		local bw = tsz.x + 18
-		local bg = (ST.filter == flt.id) and C.TAB_ON or C.TAB_OFF
+		local bw = tsz.x + 20
 		local r = tabs[i]
 		if r == nil then r = {}; tabs[i] = r end
 		F.set_rect(r, tx, ty, bw, K.TAB_H)
 		r.id = flt.id
-		F.draw_btn(tx, ty, bw, K.TAB_H, bg, lbl, C.TEXT, ST.f_bold, 11, 5)
-		tx = tx + bw + 6
+		local active = (ST.filter == flt.id)
+		local hov = F.in_rect(mx, my, r)
+		local bg = active and tc.card_sel or (hov and tc.card or tc.row_b)
+		Render.FilledRect(Vec2(tx, ty), Vec2(tx + bw, ty + K.TAB_H), bg, 4, ROUND_ALL)
+		Render.Rect(Vec2(tx, ty), Vec2(tx + bw, ty + K.TAB_H), active and tc.accent or tc.bd, 4, ROUND_ALL, 1)
+		if active then
+			Render.FilledRect(Vec2(tx + 4, ty + K.TAB_H - 2), Vec2(tx + bw - 4, ty + K.TAB_H), tc.accent, 1, ROUND_ALL)
+		end
+		Render.Text(ST.f_bold, 11, lbl, Vec2(math.floor(tx + (bw - tsz.x) * 0.5), math.floor(ty + (K.TAB_H - tsz.y) * 0.5)), active and tc.t1 or tc.t2)
+		tx = tx + bw + 5
 	end
 	for i = #K.FILTERS + 1, #tabs do tabs[i] = nil end
 
+	local footer_y = y + h - K.FOOTER_H
 	local body_y = ty + K.TAB_H + 8
-	local body_h = (y + h) - body_y - K.PAD
+	local body_h = footer_y - body_y - 6
 	local lx = x + K.PAD
 	local lw = K.LEFT_W
 	F.set_rect(ST.rects.left, lx, body_y, lw, body_h)
-	Render.FilledRect(Vec2(lx, body_y), Vec2(lx + lw, body_y + body_h), C.PANE, 6, Enum.DrawFlags.RoundCornersAll)
-	Render.Rect(Vec2(lx, body_y), Vec2(lx + lw, body_y + body_h), C.BORDER, 6, Enum.DrawFlags.RoundCornersAll, 1)
+	Render.FilledRect(Vec2(lx, body_y), Vec2(lx + lw, body_y + body_h), tc.pane, 6, ROUND_ALL)
+	Render.Rect(Vec2(lx, body_y), Vec2(lx + lw, body_y + body_h), tc.bd, 6, ROUND_ALL, 1)
 
 	local total_lh = #ST.hero_list * K.HERO_ROW_H + 8
 	ST.max_scroll_l = math.max(0, total_lh - body_h)
 	if ST.scroll_l > ST.max_scroll_l then ST.scroll_l = ST.max_scroll_l end
 	if ST.scroll_l < 0 then ST.scroll_l = 0 end
+	local l_in_w = lw - (ST.max_scroll_l > 0 and 12 or 8)
 
 	Render.PushClip(Vec2(lx + 2, body_y + 2), Vec2(lx + lw - 2, body_y + body_h - 2), false)
 	local hrects = ST.rects.heroes
 	local hn = 0
 	local hy = body_y + 4 - ST.scroll_l
-	local mx, my = Input.GetCursorPos()
 	for i = 1, #ST.hero_list do
 		local hr = ST.hero_list[i]
 		if (hy + K.HERO_ROW_H) >= body_y and hy <= (body_y + body_h) then
 			local sel = (hr.id == ST.sel_hero)
 			local ry0 = math.max(body_y, hy)
 			local ry1 = math.min(body_y + body_h, hy + K.HERO_ROW_H - 2)
-			local hov = mx >= (lx + 4) and mx <= (lx + lw - 4) and my >= ry0 and my <= ry1
+			local hov = mx >= (lx + 4) and mx <= (lx + 4 + l_in_w) and my >= ry0 and my <= ry1
 			if sel then
-				Render.FilledRect(Vec2(lx + 4, hy), Vec2(lx + lw - 4, hy + K.HERO_ROW_H - 2), C.ROW_SEL, 5, Enum.DrawFlags.RoundCornersAll)
+				Render.FilledRect(Vec2(lx + 4, hy), Vec2(lx + 4 + l_in_w, hy + K.HERO_ROW_H - 2), tc.card_sel, 4, ROUND_ALL)
+				Render.FilledRect(Vec2(lx + 4, hy + 4), Vec2(lx + 6, hy + K.HERO_ROW_H - 6), tc.accent, 1, ROUND_ALL)
 			elseif hov then
-				Render.FilledRect(Vec2(lx + 4, hy), Vec2(lx + lw - 4, hy + K.HERO_ROW_H - 2), C.ROW_HOV, 5, Enum.DrawFlags.RoundCornersAll)
+				Render.FilledRect(Vec2(lx + 4, hy), Vec2(lx + 4 + l_in_w, hy + K.HERO_ROW_H - 2), C.HOV, 4, ROUND_ALL)
 			end
 			local icon = hr.unit and F.hero_icon(hr.unit) or 0
 			if icon > 0 then
-				Render.Image(icon, Vec2(lx + 10, hy + 4), Vec2(20, 20), C.WHITE, 4, Enum.DrawFlags.RoundCornersAll, UV0, UV1, 0)
+				Render.Image(icon, Vec2(lx + 11, hy + 4), Vec2(20, 20), C.WHITE, 4, ROUND_ALL, UV0, UV1, 0)
 			else
-				Render.Text(ST.f_fa, 13, hr.unit and "\u{f007}" or "\u{f0b1}", Vec2(lx + 13, hy + 7), C.GOLD)
+				Render.Text(ST.f_fa, 13, hr.unit and "\u{f007}" or "\u{f0b1}", Vec2(lx + 14, hy + 7), tc.gold)
 			end
-			Render.Text(ST.f_reg, 12, hr.name, Vec2(lx + 36, hy + 7), C.TEXT)
+			Render.Text(ST.f_reg, 12, hr.name, Vec2(lx + 37, hy + 7), sel and tc.t1 or tc.t2)
 			local on_c, tot_c = F.count_enabled(hr.id)
 			local cnt_txt = tostring(on_c) .. "/" .. tostring(tot_c)
 			local csz = Render.TextSize(ST.f_bold, 11, cnt_txt)
-			Render.Text(ST.f_bold, 11, cnt_txt, Vec2(lx + lw - csz.x - 12, hy + 8), on_c > 0 and C.GREEN or C.MUTED)
+			Render.Text(ST.f_bold, 11, cnt_txt, Vec2(lx + 4 + l_in_w - csz.x - 6, hy + 8), on_c > 0 and tc.ok or tc.t3)
 
 			if ry1 > ry0 then
 				hn = hn + 1
 				local rr = hrects[hn]
 				if rr == nil then rr = {}; hrects[hn] = rr end
-				F.set_rect(rr, lx + 4, ry0, lw - 8, ry1 - ry0)
+				F.set_rect(rr, lx + 4, ry0, l_in_w, ry1 - ry0)
 				rr.id = hr.id
 			end
 		end
@@ -369,128 +552,180 @@ function M.on_frame(ctx)
 	end
 	for i = hn + 1, #hrects do hrects[i] = nil end
 	Render.PopClip()
+	F.draw_scrollbar(lx + lw - 6, body_y, body_h, ST.scroll_l, ST.max_scroll_l)
 
 	local rx = lx + lw + 8
 	local rw = (x + w - K.PAD) - rx
 	F.set_rect(ST.rects.right, rx, body_y, rw, body_h)
-	Render.FilledRect(Vec2(rx, body_y), Vec2(rx + rw, body_y + body_h), C.PANE, 6, Enum.DrawFlags.RoundCornersAll)
-	Render.Rect(Vec2(rx, body_y), Vec2(rx + rw, body_y + body_h), C.BORDER, 6, Enum.DrawFlags.RoundCornersAll, 1)
+	Render.FilledRect(Vec2(rx, body_y), Vec2(rx + rw, body_y + body_h), tc.pane, 6, ROUND_ALL)
+	Render.Rect(Vec2(rx, body_y), Vec2(rx + rw, body_y + body_h), tc.bd, 6, ROUND_ALL, 1)
 
 	local sel_h = ddb.HERO_BY_ID[ST.sel_hero]
-	local bar_h = 34
+	local sel_on, sel_tot = F.count_enabled(ST.sel_hero)
 	if sel_h ~= nil then
 		local hicon = sel_h.unit and F.hero_icon(sel_h.unit) or 0
 		if hicon > 0 then
-			Render.Image(hicon, Vec2(rx + 10, body_y + 5), Vec2(24, 24), C.WHITE, 5, Enum.DrawFlags.RoundCornersAll, UV0, UV1, 0)
+			Render.Image(hicon, Vec2(rx + 10, body_y + 6), Vec2(26, 26), C.WHITE, 5, ROUND_ALL, UV0, UV1, 0)
 		else
-			Render.Text(ST.f_fa, 15, "\u{f0b1}", Vec2(rx + 13, body_y + 9), C.GOLD)
+			Render.Text(ST.f_fa, 16, "\u{f0b1}", Vec2(rx + 14, body_y + 10), tc.gold)
 		end
-		Render.Text(ST.f_bold, 14, sel_h.name, Vec2(rx + 42, body_y + 9), C.TEXT)
+		Render.Text(ST.f_bold, 14, sel_h.name, Vec2(rx + 44, body_y + 5), tc.t1)
+		Render.Text(ST.f_reg, 10, string.format(loc.t("x6_dg_hero_count"), sel_on, sel_tot), Vec2(rx + 44, body_y + 22), tc.t3)
 	end
 
 	local bx = rx + rw - 10
-	local btn_specs = {
-		{ rect = ST.rects.reset, lbl = loc.t("x6_dg_btn_reset"), w = 64, bg = C.BTN_BG },
-		{ rect = ST.rects.all_off, lbl = loc.t("x6_dg_btn_all_off"), w = 68, bg = C.BTN_BG },
-		{ rect = ST.rects.all_on, lbl = loc.t("x6_dg_btn_all_on"), w = 64, bg = C.CHIP_ON },
-	}
-	for i = 1, #btn_specs do
-		local b = btn_specs[i]
+	local bspecs = ST.btn_specs
+	for i = 1, #bspecs do
+		local b = bspecs[i]
+		local lbl = loc.t(b.lbl_key)
 		bx = bx - b.w
-		F.set_rect(b.rect, bx, body_y + 6, b.w, 22)
-		F.draw_btn(bx, body_y + 6, b.w, 22, b.bg, b.lbl, C.WHITE, ST.f_bold, 11, 4)
+		F.set_rect(b.rect, bx, body_y + 8, b.w, 22)
+		local hov = F.in_rect(mx, my, b.rect)
+		local bg = b.is_primary and (hov and tc.accent or C.STATUS_ON_BG) or (hov and tc.card_sel or tc.btn)
+		local bd = b.is_primary and (hov and tc.accent or tc.ok) or (hov and tc.accent or tc.bd)
+		Render.FilledRect(Vec2(bx, body_y + 8), Vec2(bx + b.w, body_y + 30), bg, 4, ROUND_ALL)
+		Render.Rect(Vec2(bx, body_y + 8), Vec2(bx + b.w, body_y + 30), bd, 4, ROUND_ALL, 1)
+		local lsz = Render.TextSize(ST.f_bold, 11, lbl)
+		Render.Text(ST.f_bold, 11, lbl, Vec2(math.floor(bx + (b.w - lsz.x) * 0.5), math.floor(body_y + 8 + (22 - lsz.y) * 0.5)), b.is_primary and tc.t1 or (hov and tc.t1 or tc.t2))
+		if hov then
+			F.set_tip(lbl, loc.t(b.tip_key), nil)
+		end
 		bx = bx - 6
 	end
+	Render.FilledRect(Vec2(rx + 1, body_y + K.HERO_BAR_H), Vec2(rx + rw - 1, body_y + K.HERO_BAR_H + 1), tc.sep, 0, ROUND_NONE)
 
-	local list_y = body_y + bar_h + 4
-	local list_h = body_h - bar_h - 8
+	local list_y = body_y + K.HERO_BAR_H + 4
+	local list_h = body_h - K.HERO_BAR_H - 8
 	local sp_list = ddb.BY_HERO[ST.sel_hero] or {}
-	local total_rh = #sp_list * (K.CARD_H + K.CARD_GAP) + 8
+	local total_rh = #sp_list * (K.CARD_H + K.CARD_GAP) + 4
 	ST.max_scroll_r = math.max(0, total_rh - list_h)
 	if ST.scroll_r > ST.max_scroll_r then ST.scroll_r = ST.max_scroll_r end
 	if ST.scroll_r < 0 then ST.scroll_r = 0 end
+	local cw = rw - (ST.max_scroll_r > 0 and 22 or 16)
 
-	Render.PushClip(Vec2(rx + 2, list_y), Vec2(rx + rw - 2, list_y + list_h), false)
 	local srects = ST.rects.spells
 	local crects = ST.rects.chips
 	local sn, cn = 0, 0
 	local sy = list_y + 2 - ST.scroll_r
-	local chip_step = loc.t("x6_dg_chip_step")
-	local chip_blink = loc.t("x6_dg_chip_blink")
-	local chip_refl = loc.t("x6_dg_chip_reflect")
-	local chip_inv = loc.t("x6_dg_chip_invuln")
-	local chip_ban = loc.t("x6_dg_chip_banish")
-	local chip_bkb = loc.t("x6_dg_chip_bkb")
-	local chip_disp = loc.t("x6_dg_chip_dispel")
+	local react_lbl = loc.t("x6_dg_react_lbl")
+	local react_w = Render.TextSize(ST.f_reg, 10, react_lbl).x
+	local leg_lbl = loc.t("x6_dg_badge_leg")
+	local pierce_lbl = loc.t("x6_dg_badge_pierce")
+	local global_off_lbl = loc.t("x6_dg_global_off")
+	local cspecs = K.CHIP_SPECS
 
+	Render.PushClip(Vec2(rx + 2, list_y), Vec2(rx + rw - 2, list_y + list_h), false)
 	for i = 1, #sp_list do
 		local sp = sp_list[i]
 		if (sy + K.CARD_H) >= list_y and sy <= (list_y + list_h) then
 			local scfg = ddb.get_cfg(sp.id)
 			local en = scfg and scfg.en
 			local cx0 = rx + 8
-			local cw = rw - 16
-			Render.FilledRect(Vec2(cx0, sy), Vec2(cx0 + cw, sy + K.CARD_H), en and C.CARD or C.CARD_OFF, 6, Enum.DrawFlags.RoundCornersAll)
-			Render.Rect(Vec2(cx0, sy), Vec2(cx0 + cw, sy + K.CARD_H), en and C.BORDER_SEL or C.BORDER, 6, Enum.DrawFlags.RoundCornersAll, 1)
+			Render.FilledRect(Vec2(cx0, sy), Vec2(cx0 + cw, sy + K.CARD_H), en and tc.card or tc.row_b, 5, ROUND_ALL)
+			Render.Rect(Vec2(cx0, sy), Vec2(cx0 + cw, sy + K.CARD_H), tc.bd, 5, ROUND_ALL, 1)
+			if en then
+				Render.FilledRect(Vec2(cx0 + 1, sy + 6), Vec2(cx0 + 3, sy + K.CARD_H - 6), tc.accent, 1, ROUND_ALL)
+			end
 
 			local sicon = F.spell_icon(sp)
 			if sicon > 0 then
-				Render.Image(sicon, Vec2(cx0 + 8, sy + 8), Vec2(28, 28), C.WHITE, 4, Enum.DrawFlags.RoundCornersAll, UV0, UV1, en and 0.0 or 0.75)
+				Render.Image(sicon, Vec2(cx0 + 10, sy + 8), Vec2(30, 30), C.WHITE, 4, ROUND_ALL, UV0, UV1, en and 0.0 or 0.78)
 			else
-				Render.FilledRect(Vec2(cx0 + 8, sy + 8), Vec2(cx0 + 36, sy + 36), C.CHIP_OFF, 4, Enum.DrawFlags.RoundCornersAll)
-				Render.Text(ST.f_fa, 12, "\u{f0e7}", Vec2(cx0 + 17, sy + 15), C.MUTED)
+				Render.FilledRect(Vec2(cx0 + 10, sy + 8), Vec2(cx0 + 40, sy + 38), tc.btn, 4, ROUND_ALL)
+				Render.Text(ST.f_fa, 12, "\u{f0e7}", Vec2(cx0 + 19, sy + 16), tc.t3)
 			end
 
-			local nx = cx0 + 44
-			Render.Text(ST.f_bold, 12, sp.name, Vec2(nx, sy + 8), en and C.TEXT or C.MUTED)
-			local nsz = Render.TextSize(ST.f_bold, 12, sp.name)
-			local tag_x = nx + nsz.x + 8
-			local ktag = K.KIND_TAG[sp.kind] or "SPELL"
-			Render.Text(ST.f_bold, 10, ktag, Vec2(tag_x, sy + 10), C.MUTED)
-			tag_x = tag_x + Render.TextSize(ST.f_bold, 10, ktag).x + 8
+			local nx = cx0 + 48
+			Render.Text(ST.f_bold, 12, sp.name, Vec2(nx, sy + 10), en and tc.t1 or tc.t3)
+			local bx_tag = nx + Render.TextSize(ST.f_bold, 12, sp.name).x + 8
+
+			local kkey = K.KIND_KEYS[sp.kind]
+			local ktxt = kkey and loc.t(kkey) or "Spell"
+			local ksz = Render.TextSize(ST.f_bold, 9, ktxt)
+			local kw = ksz.x + 10
+			Render.FilledRect(Vec2(bx_tag, sy + 10), Vec2(bx_tag + kw, sy + 26), C.BADGE_BG, 4, ROUND_ALL)
+			Render.Text(ST.f_bold, 9, ktxt, Vec2(bx_tag + 5, sy + 12), tc.t2)
+			bx_tag = bx_tag + kw + 5
+
+			if sp.is_leg then
+				local lsz = Render.TextSize(ST.f_bold, 9, leg_lbl)
+				local lw_b = lsz.x + 10
+				Render.FilledRect(Vec2(bx_tag, sy + 10), Vec2(bx_tag + lw_b, sy + 26), C.LEG_BG, 4, ROUND_ALL)
+				Render.Rect(Vec2(bx_tag, sy + 10), Vec2(bx_tag + lw_b, sy + 26), C.LEG_BD, 4, ROUND_ALL, 1)
+				Render.Text(ST.f_bold, 9, leg_lbl, Vec2(bx_tag + 5, sy + 12), tc.gold)
+				if mx >= bx_tag and mx <= (bx_tag + lw_b) and my >= math.max(list_y, sy + 10) and my <= math.min(list_y + list_h, sy + 26) then
+					F.set_tip(leg_lbl, loc.t("x6_dg_tip_leg"), nil)
+				end
+				bx_tag = bx_tag + lw_b + 5
+			end
+
 			if not sp.bkb then
-				Render.Text(ST.f_bold, 10, "!BKB", Vec2(tag_x, sy + 10), C.WARN)
+				local psz = Render.TextSize(ST.f_bold, 9, pierce_lbl)
+				local pw = psz.x + 10
+				Render.FilledRect(Vec2(bx_tag, sy + 10), Vec2(bx_tag + pw, sy + 26), C.PIERCE_BG, 4, ROUND_ALL)
+				Render.Rect(Vec2(bx_tag, sy + 10), Vec2(bx_tag + pw, sy + 26), C.PIERCE_BD, 4, ROUND_ALL, 1)
+				Render.Text(ST.f_bold, 9, pierce_lbl, Vec2(bx_tag + 5, sy + 12), tc.danger)
+				if mx >= bx_tag and mx <= (bx_tag + pw) and my >= math.max(list_y, sy + 10) and my <= math.min(list_y + list_h, sy + 26) then
+					F.set_tip(pierce_lbl, loc.t("x6_dg_tip_pierce"), nil)
+				end
 			end
 
-			local tgw = 46
-			local tgx = cx0 + cw - tgw - 8
-			local tgy = sy + 8
-			F.draw_btn(tgx, tgy, tgw, 20, en and C.CHIP_ON or C.CHIP_OFF, loc.t(en and "x6_hud_on" or "x6_hud_off"), C.WHITE, ST.f_bold, 10, 4)
-			if tgy >= list_y and (tgy + 20) <= (list_y + list_h) then
+			local swx = cx0 + cw - K.SW_W - 10
+			local swy = sy + 10
+			local sw_vis = swy >= list_y and (swy + K.SW_H) <= (list_y + list_h)
+			local sw_hov = sw_vis and mx >= swx and mx <= (swx + K.SW_W) and my >= swy and my <= (swy + K.SW_H)
+			F.draw_toggle(swx, swy, en, sw_hov, tc)
+			if sw_vis then
 				sn = sn + 1
 				local sr = srects[sn]
 				if sr == nil then sr = {}; srects[sn] = sr end
-				F.set_rect(sr, tgx, tgy, tgw, 20)
+				F.set_rect(sr, swx, swy, K.SW_W, K.SW_H)
 				sr.id = sp.id
 			end
 
-			local ch_x = cx0 + 44
-			local ch_y = sy + 40
-			local is_deb = (sp.kind == "debuff")
-			local is_del = (sp.kind == "delayed")
-			local chip_defs = {
-				{ show = (sp.kind == "aoe" or sp.kind == "linear"), opt = "sidestep", lbl = chip_step },
-				{ show = (not is_deb and not is_del), opt = "blink", lbl = chip_blink },
-				{ show = (sp.reflect == true), opt = "reflect", lbl = chip_refl },
-				{ show = (not is_deb), opt = "invuln", lbl = chip_inv },
-				{ show = (not is_deb), opt = "banish", lbl = chip_ban },
-				{ show = (sp.bkb and not is_deb), opt = "bkb", lbl = chip_bkb },
-				{ show = (is_deb or is_del), opt = "dispel", lbl = chip_disp },
-			}
-			for j = 1, #chip_defs do
-				local cd = chip_defs[j]
-				if cd.show then
-					local on = scfg and scfg[cd.opt]
-					local csz = Render.TextSize(ST.f_bold, 10, cd.lbl)
-					local chw = csz.x + 14
-					F.draw_btn(ch_x, ch_y, chw, 20, on and C.CHIP_ON or C.CHIP_OFF, cd.lbl, on and C.WHITE or C.MUTED, ST.f_bold, 10, 4)
-					if ch_y >= list_y and (ch_y + 20) <= (list_y + list_h) then
+			local row_y = sy + 44
+			Render.Text(ST.f_reg, 10, react_lbl, Vec2(cx0 + 10, row_y + 5), tc.t3)
+			local ch_x = cx0 + 16 + react_w
+			local ch_h = 22
+			local ch_vis = row_y >= list_y and (row_y + ch_h) <= (list_y + list_h)
+			for j = 1, #cspecs do
+				local cs = cspecs[j]
+				if F.chip_visible(cs, sp) then
+					local on = scfg and scfg[cs.opt]
+					local clbl = loc.t(cs.lbl_key)
+					local csz = Render.TextSize(ST.f_bold, 10, clbl)
+					local cicon = F.cat_icon(cs.opt, cs.icon)
+					local icon_pad = cicon > 0 and 20 or 0
+					local g_off = F.chip_global_off(cs.opt, dg)
+					local dot_pad = g_off and 9 or 0
+					local chw = icon_pad + csz.x + 12 + dot_pad
+					local ch_hov = ch_vis and mx >= ch_x and mx <= (ch_x + chw) and my >= row_y and my <= (row_y + ch_h)
+
+					local bg = on and C.PILL_ON_BG or C.PILL_OFF_BG
+					local bd = ch_hov and C.PILL_HOV_BD or (on and C.PILL_ON_BD or C.PILL_OFF_BD)
+					Render.FilledRect(Vec2(ch_x, row_y), Vec2(ch_x + chw, row_y + ch_h), bg, 4, ROUND_ALL)
+					Render.Rect(Vec2(ch_x, row_y), Vec2(ch_x + chw, row_y + ch_h), bd, 4, ROUND_ALL, 1)
+
+					local tx_c = ch_x + 6
+					if cicon > 0 then
+						Render.Image(cicon, Vec2(tx_c, row_y + 3), Vec2(16, 16), C.WHITE, 3, ROUND_ALL, UV0, UV1, on and 0.0 or 0.72)
+						tx_c = tx_c + 20
+					end
+					Render.Text(ST.f_bold, 10, clbl, Vec2(tx_c, row_y + 5), on and tc.t1 or tc.t3)
+					if g_off then
+						Render.FilledRect(Vec2(ch_x + chw - 9, row_y + 8), Vec2(ch_x + chw - 4, row_y + 13), tc.warn, 3, ROUND_ALL)
+					end
+
+					if ch_hov then
+						F.set_tip(clbl, loc.t(cs.tip_key), g_off and global_off_lbl or nil)
+					end
+					if ch_vis then
 						cn = cn + 1
 						local cr = crects[cn]
 						if cr == nil then cr = {}; crects[cn] = cr end
-						F.set_rect(cr, ch_x, ch_y, chw, 20)
+						F.set_rect(cr, ch_x, row_y, chw, ch_h)
 						cr.id = sp.id
-						cr.opt = cd.opt
+						cr.opt = cs.opt
 					end
 					ch_x = ch_x + chw + 5
 				end
@@ -501,6 +736,16 @@ function M.on_frame(ctx)
 	for i = sn + 1, #srects do srects[i] = nil end
 	for i = cn + 1, #crects do crects[i] = nil end
 	Render.PopClip()
+	F.draw_scrollbar(rx + rw - 6, list_y, list_h, ST.scroll_r, ST.max_scroll_r)
+
+	Render.FilledRect(Vec2(x + 1, footer_y), Vec2(x + w - 1, footer_y + 1), tc.sep, 0, ROUND_NONE)
+	Render.Text(ST.f_reg, 10, loc.t("x6_dg_footer_hint"), Vec2(x + K.PAD + 2, footer_y + 6), tc.t3)
+	local tot_on, tot_all = F.count_total_enabled()
+	local tot_txt = string.format(loc.t("x6_dg_footer_total"), tot_on, tot_all)
+	local tsz_f = Render.TextSize(ST.f_bold, 10, tot_txt)
+	Render.Text(ST.f_bold, 10, tot_txt, Vec2(x + w - K.PAD - tsz_f.x - 2, footer_y + 6), tot_on > 0 and tc.ok or tc.t3)
+
+	F.draw_tooltip(mx, my, screen, tc)
 end
 
 function M.on_key(data)
@@ -569,19 +814,21 @@ function M.on_key(data)
 	for i = 1, #tabs do
 		if F.in_rect(mx, my, tabs[i]) then
 			ST.filter = tabs[i].id
+			ST.filter_picked = true
 			ST.scroll_l = 0
 			ST.next_list_t = 0
 			return false
 		end
 	end
 
-	if F.in_rect(mx, my, ST.rects.all_on) then
+	local bspecs = ST.btn_specs
+	if F.in_rect(mx, my, bspecs[3].rect) then
 		ddb.set_hero_enabled(ST.sel_hero, true)
 		return false
-	elseif F.in_rect(mx, my, ST.rects.all_off) then
+	elseif F.in_rect(mx, my, bspecs[2].rect) then
 		ddb.set_hero_enabled(ST.sel_hero, false)
 		return false
-	elseif F.in_rect(mx, my, ST.rects.reset) then
+	elseif F.in_rect(mx, my, bspecs[1].rect) then
 		ddb.reset_hero(ST.sel_hero)
 		return false
 	end
@@ -621,6 +868,8 @@ end
 function M.on_game_end()
 	ST.spell_icons = {}
 	ST.hero_icons = {}
+	ST.cat_icons = {}
+	ST.filter_picked = false
 end
 
 return M

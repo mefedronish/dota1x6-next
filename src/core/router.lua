@@ -23,30 +23,40 @@ local M = {
 	active_hero = nil,
 	active_hero_name = nil,
 	hooks = {},
+	hook_names = {},
 }
 
 for i = 1, #EVENTS do
 	M.hooks[EVENTS[i]] = {}
+	M.hook_names[EVENTS[i]] = {}
 end
 
 local function rebuild_hooks()
 	for i = 1, #EVENTS do
 		local ev = EVENTS[i]
 		local list = M.hooks[ev]
-		for j = 1, #list do list[j] = nil end
+		local names = M.hook_names[ev]
+		for j = 1, #list do
+			list[j] = nil
+			names[j] = nil
+		end
 		local n = 0
 		for j = 1, #M.features do
 			local mod = M.features[j]
 			if type(mod[ev]) == "function" then
 				n = n + 1
 				list[n] = mod[ev]
+				names[n] = mod._prof_name or ("feat_" .. tostring(j))
 			end
 		end
 	end
 end
 
-function M.add_feature(mod)
+function M.add_feature(mod, name)
 	if type(mod) ~= "table" then return end
+	if type(name) == "string" and name ~= "" then
+		mod._prof_name = name
+	end
 	M.features[#M.features + 1] = mod
 	rebuild_hooks()
 end
@@ -91,6 +101,27 @@ function M.dispatch(ev, ...)
 		local fn = h[ev]
 		if type(fn) == "function" then
 			fn(...)
+		end
+	end
+end
+
+function M.dispatch_profiled(ev, ...)
+	local list = M.hooks[ev]
+	local names = M.hook_names[ev]
+	if list ~= nil then
+		for i = 1, #list do
+			local t0 = log.now()
+			list[i](...)
+			log.prof_mod(names[i], log.now() - t0)
+		end
+	end
+	local h = M.active_hero
+	if h ~= nil then
+		local fn = h[ev]
+		if type(fn) == "function" then
+			local t0 = log.now()
+			fn(...)
+			log.prof_mod("hero", log.now() - t0)
 		end
 	end
 end

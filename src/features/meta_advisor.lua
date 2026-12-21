@@ -62,6 +62,11 @@ local ST = {
 	visible = false,
 	was_in_game = false,
 	next_tick = 0,
+	last_net_ver = -1,
+	pid_team = {},
+	pid_team_ver = -1,
+	ts_cache = {},
+	ts_count = 0,
 	lp = -1,
 	lt = -1,
 	my_hid = nil,
@@ -158,6 +163,34 @@ end
 function F.clamp(v, lo, hi)
 	if v < lo then return lo end
 	if v > hi then return hi end
+	return v
+end
+
+function F.text_size(font, fsize, txt)
+	local c = ST.ts_cache
+	local t1 = c[font]
+	if t1 == nil then
+		t1 = {}
+		c[font] = t1
+	end
+	local t2 = t1[fsize]
+	if t2 == nil then
+		t2 = {}
+		t1[fsize] = t2
+	end
+	local v = t2[txt]
+	if v ~= nil then return v end
+	if ST.ts_count > 512 then
+		ST.ts_cache = {}
+		ST.ts_count = 0
+		t1 = {}
+		ST.ts_cache[font] = t1
+		t2 = {}
+		t1[fsize] = t2
+	end
+	v = Render.TextSize(font, fsize, txt)
+	t2[txt] = v
+	ST.ts_count = ST.ts_count + 1
 	return v
 end
 
@@ -607,14 +640,41 @@ function F.recompute_match()
 	end
 
 	local top6, counters = F.build_items_and_counters(ev.scored[sel_idx].t, ST.enemy_hids, ST.owned, ST.counter_enemy)
+	for i = 1, #ev.scored do
+		local sc = ev.scored[i]
+		sc.title_txt = "[" .. (K.SKILL_TAG[sc.t.s] or "?") .. "] " .. F.short_text(sc.t.n, 16)
+		sc.pl_txt = string.format("%.2f", sc.pl)
+	end
+	for i = 1, #top6 do
+		local entry = top6[i]
+		entry.short_n = F.short_text(entry.item.n, 11)
+	end
+	for i = 1, #counters do
+		local ct = counters[i]
+		ct.label_txt = string.format("%s %+d%%", F.short_text(ct.item.n, 10), math.floor(ct.lift * 100 + 0.5))
+	end
 	ST.match_view = {
 		hero = h,
 		ev = ev,
 		sel_idx = sel_idx,
 		dmg = { dmg_p, dmg_m, dmg_u, dmg_n },
+		dmg_txt_lang = nil,
+		dmg_txt = "",
 		items = top6,
 		counters = counters,
 	}
+end
+
+function F.add_pid_hero(enemy_by_pid, pid_team, lp, lt, pid, hname)
+	if pid == nil or (lp >= 0 and pid == lp) then return end
+	local pt = pid_team[pid]
+	if lt >= 0 and pt ~= nil and pt >= 0 and pt == lt then return end
+	if type(hname) == "string" then
+		local hid = DB.hero_idx[hname]
+		if hid ~= nil and enemy_by_pid[pid] == nil then
+			enemy_by_pid[pid] = hid
+		end
+	end
 end
 
 function F.has_pick_panel()
@@ -670,7 +730,7 @@ function F.collect_state()
 	ST.lp = lp
 	ST.lt = lt
 
-	local pid_team = {}
+	local pid_team = ST.pid_team
 	if type(lobby) == "table" then
 		for k, v in pairs(lobby) do
 			local pid = tonumber(k)
@@ -679,7 +739,8 @@ function F.collect_state()
 			end
 		end
 	end
-	if in_game then
+	if in_game and (net.version ~= ST.pid_team_ver or next(pid_team) == nil) then
+		ST.pid_team_ver = net.version
 		local all_pl = Players.GetAll()
 		for i = 1, #all_pl do
 			local p = all_pl[i]
@@ -723,28 +784,16 @@ function F.collect_state()
 	local same_heroes = type(cp.game_mode) == "table" and (cp.game_mode.same_heroes == 1 or cp.game_mode.same_heroes == true)
 
 	local enemy_by_pid = {}
-	local function add_pid_hero(pid, hname)
-		if pid == nil or (lp >= 0 and pid == lp) then return end
-		local pt = pid_team[pid]
-		if lt >= 0 and pt ~= nil and pt >= 0 and pt == lt then return end
-		if type(hname) == "string" then
-			local hid = DB.hero_idx[hname]
-			if hid ~= nil and enemy_by_pid[pid] == nil then
-				enemy_by_pid[pid] = hid
-			end
-		end
-	end
-
 	for k, v in pairs(net.data.networth) do
-		if type(v) == "table" then add_pid_hero(tonumber(k), v.hero_name) end
+		if type(v) == "table" then F.add_pid_hero(enemy_by_pid, pid_team, lp, lt, tonumber(k), v.hero_name) end
 	end
 	if type(lobby) == "table" then
 		for k, v in pairs(lobby) do
-			if type(v) == "table" then add_pid_hero(tonumber(k), v.picked_hero) end
+			if type(v) == "table" then F.add_pid_hero(enemy_by_pid, pid_team, lp, lt, tonumber(k), v.picked_hero) end
 		end
 	end
 	for k, v in pairs(net.data.players_heroes) do
-		if type(v) == "table" then add_pid_hero(tonumber(k), v.hero) end
+		if type(v) == "table" then F.add_pid_hero(enemy_by_pid, pid_team, lp, lt, tonumber(k), v.hero) end
 	end
 
 	local enemy_set = {}
@@ -863,7 +912,7 @@ function F.draw_btn(x, y, w, h, bg, border, txt, tcol, fnt, fsize, round)
 	if border ~= nil then
 		Render.Rect(Vec2(x, y), Vec2(x + w, y + h), border, round or 4, Enum.DrawFlags.RoundCornersAll, 1)
 	end
-	local sz = Render.TextSize(fnt, fsize, txt)
+	local sz = F.text_size(fnt, fsize, txt)
 	Render.Text(fnt, fsize, txt, Vec2(math.floor(x + (w - sz.x) * 0.5), math.floor(y + (h - sz.y) * 0.5)), tcol)
 end
 
@@ -1048,11 +1097,11 @@ function F.draw_pick_mode(x, y, w, s)
 				hx = hx + sic_sz + math.floor(22 * s)
 			end
 			if sr.leg_tag ~= nil then
-				local lsz = Render.TextSize(ST.f_bold, fs10, sr.leg_tag)
+				local lsz = F.text_size(ST.f_bold, fs10, sr.leg_tag)
 				Render.Text(ST.f_bold, fs10, sr.leg_tag, Vec2(x + w - pad - lsz.x - 4, ty), C.GOLD)
 			elseif sr.games > 0 then
 				local gtxt = tostring(sr.games) .. loc.t("x6_ma_scout_games")
-				local gsz = Render.TextSize(ST.f_reg, math.floor(9 * s), gtxt)
+				local gsz = F.text_size(ST.f_reg, math.floor(9 * s), gtxt)
 				Render.Text(ST.f_reg, math.floor(9 * s), gtxt, Vec2(x + w - pad - gsz.x - 4, ty + 1), C.MUTED)
 			end
 			cur_y = cur_y + srow_h
@@ -1094,8 +1143,12 @@ function F.draw_match_mode(x, y, w, s)
 
 	local dp = mv.dmg
 	if dp[4] > 0 then
-		local dmg_txt = string.format("%s %s %d%%  %s %d%%  %s %d%%", loc.t("x6_ma_dmg_hdr"), loc.t("x6_ma_dmg_phys"), dp[1], loc.t("x6_ma_dmg_mag"), dp[2], loc.t("x6_ma_dmg_pure"), dp[3])
-		Render.Text(ST.f_reg, fs10, dmg_txt, Vec2(x + pad, cur_y), C.MUTED)
+		local lcode = loc.lang()
+		if mv.dmg_txt_lang ~= lcode then
+			mv.dmg_txt_lang = lcode
+			mv.dmg_txt = string.format("%s %s %d%%  %s %d%%  %s %d%%", loc.t("x6_ma_dmg_hdr"), loc.t("x6_ma_dmg_phys"), dp[1], loc.t("x6_ma_dmg_mag"), dp[2], loc.t("x6_ma_dmg_pure"), dp[3])
+		end
+		Render.Text(ST.f_reg, fs10, mv.dmg_txt, Vec2(x + pad, cur_y), C.MUTED)
 		cur_y = cur_y + math.floor(14 * s)
 
 		local bar_w = w - pad * 2
@@ -1134,20 +1187,18 @@ function F.draw_match_mode(x, y, w, s)
 		Render.FilledRect(Vec2(cx, cy), Vec2(cx + t_cw, cy + t_ch), bg, 4, Enum.DrawFlags.RoundCornersAll)
 		Render.Rect(Vec2(cx, cy), Vec2(cx + t_cw, cy + t_ch), bd, 4, Enum.DrawFlags.RoundCornersAll, 1)
 
-		local tag = K.SKILL_TAG[sc.t.s] or "?"
-		local title = "[" .. tag .. "] " .. F.short_text(sc.t.n, 16)
-		Render.Text(ST.f_bold, fs10, title, Vec2(cx + 6, cy + math.floor(4 * s)), is_sel and C.WHITE or C.TEXT)
+		Render.Text(ST.f_bold, fs10, sc.title_txt, Vec2(cx + 6, cy + math.floor(4 * s)), is_sel and C.WHITE or C.TEXT)
 
 		local pl_col = sc.pl <= 3.0 and C.GREEN or (sc.pl <= 3.45 and C.GOLD or C.MUTED)
-		Render.Text(ST.f_bold, fs10, string.format("%.2f", sc.pl), Vec2(cx + 6, cy + math.floor(17 * s)), pl_col)
+		Render.Text(ST.f_bold, fs10, sc.pl_txt, Vec2(cx + 6, cy + math.floor(17 * s)), pl_col)
 
 		if is_act then
 			local btxt = loc.t("x6_ma_badge_act")
-			local bsz = Render.TextSize(ST.f_bold, fs10, btxt)
+			local bsz = F.text_size(ST.f_bold, fs10, btxt)
 			Render.Text(ST.f_bold, fs10, btxt, Vec2(cx + t_cw - bsz.x - 6, cy + math.floor(17 * s)), C.GREEN)
 		elseif is_lob then
 			local btxt = loc.t("x6_ma_badge_lobby")
-			local bsz = Render.TextSize(ST.f_bold, fs10, btxt)
+			local bsz = F.text_size(ST.f_bold, fs10, btxt)
 			Render.Text(ST.f_bold, fs10, btxt, Vec2(cx + t_cw - bsz.x - 6, cy + math.floor(17 * s)), C.CYAN)
 		end
 
@@ -1195,7 +1246,7 @@ function F.draw_match_mode(x, y, w, s)
 		if iic > 0 then
 			Render.Image(iic, Vec2(cx + 4, cy + math.floor((ich - ih) * 0.5)), Vec2(iw, ih), C.WHITE, 2, Enum.DrawFlags.RoundCornersAll, UV0, UV1, 0)
 		end
-		Render.Text(ST.f_reg, fs10, F.short_text(entry.item.n, 11), Vec2(cx + iw + 7, cy + math.floor((ich - fs10) * 0.5)), entry.owned and C.GREEN or C.TEXT)
+		Render.Text(ST.f_reg, fs10, entry.short_n, Vec2(cx + iw + 7, cy + math.floor((ich - fs10) * 0.5)), entry.owned and C.GREEN or C.TEXT)
 
 		it_n = it_n + 1
 		local ir = irec[it_n]
@@ -1239,9 +1290,7 @@ function F.draw_match_mode(x, y, w, s)
 					Render.Image(eic, Vec2(cx + ciw + 7, cy + math.floor((cch - eic_sz) * 0.5)), Vec2(eic_sz, eic_sz), C.WHITE, 2, Enum.DrawFlags.RoundCornersAll, UV0, UV1, 0)
 				end
 			end
-			local pct = math.floor(ct.lift * 100 + 0.5)
-			local txt = string.format("%s %+d%%", F.short_text(ct.item.n, 10), pct)
-			Render.Text(ST.f_reg, fs10, txt, Vec2(cx + ciw + eic_sz + 10, cy + math.floor((cch - fs10) * 0.5)), C.TEXT)
+			Render.Text(ST.f_reg, fs10, ct.label_txt, Vec2(cx + ciw + eic_sz + 10, cy + math.floor((cch - fs10) * 0.5)), C.TEXT)
 
 			it_n = it_n + 1
 			local ir = irec[it_n]
@@ -1277,8 +1326,18 @@ function M.on_update_ex(now)
 		ST.mode = "hidden"
 		return
 	end
-	if now < ST.next_tick then return end
-	ST.next_tick = now + 0.25
+	if ST.mode == "match" and m.shop_only and not Engine.IsShopOpen() then
+		ST.next_tick = now + 0.35
+		return
+	end
+	local net_changed = (net.version ~= ST.last_net_ver)
+	if ST.mode == "match" then
+		if not net_changed and now < ST.next_tick then return end
+	elseif now < ST.next_tick then
+		return
+	end
+	ST.last_net_ver = net.version
+	ST.next_tick = now + (ST.mode == "match" and 1.0 or 0.25)
 
 	local mode, my_hid, enemies, unavail, owned, det_tal, det_tals, det_sig, owned_sig = F.collect_state()
 	if mode == "hidden" then
@@ -1390,7 +1449,7 @@ function M.on_frame(ctx)
 	Render.Text(ST.f_bold, math.floor(12 * s), loc.t("x6_ma_title"), Vec2(x + math.floor(28 * s), y + math.floor(8 * s)), C.TEXT)
 
 	local mode_lbl = loc.t(ST.mode == "match" and "x6_ma_mode_match" or "x6_ma_mode_pick")
-	local msz = Render.TextSize(ST.f_bold, math.floor(9 * s), mode_lbl)
+	local msz = F.text_size(ST.f_bold, math.floor(9 * s), mode_lbl)
 	local mbw = msz.x + math.floor(10 * s)
 	local mbh = math.floor(16 * s)
 	local mbx = x + w - math.floor(32 * s) - mbw
@@ -1514,6 +1573,9 @@ function M.on_game_end()
 	ST.mode = "hidden"
 	ST.was_in_game = false
 	ST.next_tick = 0
+	ST.last_net_ver = -1
+	ST.pid_team = {}
+	ST.pid_team_ver = -1
 	ST.hero_icons = {}
 	ST.item_icons = {}
 end

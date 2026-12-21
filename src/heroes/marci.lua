@@ -31,7 +31,7 @@ local function find_rebound_unit(me, target, ctx, w_rng, w_jump)
 			and not NPC.IsWard(u) and not NPC.IsStructure(u) and not NPC.IsCourier(u) then
 			local px, py = Entity.GetAbsOriginXYZ(u)
 			local md = combat.dist2d(ux, uy, px, py)
-			if md <= w_rng and md >= 30 then
+			if md <= w_rng then
 				local td = combat.dist2d(px, py, tx, ty)
 				if td <= w_jump + 160 then
 					local score = td + md * 0.15
@@ -144,7 +144,7 @@ function M.on_update(ctx)
 
 		local ab_w = NPC.GetAbility(me, K.W)
 		if combat.is_ability_enabled(hcfg, K.W) and not rooted and combat.ability_ready(me, ab_w, mana)
-			and not combat.is_guarded(me, ab_w, now) and dist >= 180 then
+			and not combat.is_guarded(me, ab_w, now) and (dist >= 180 or not combat.is_disabled(target)) then
 			local w_rng = combat.cast_range(ab_w, 650) + bonus
 			local w_jump = combat.special(ab_w, "max_jump_distance", w_rng) + bonus
 			local w_spd = combat.special(ab_w, "move_speed", 1700)

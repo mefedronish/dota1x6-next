@@ -611,11 +611,13 @@ local ST = {
 	next_enemy_scan = 0,
 	next_cp_prune = 0,
 	next_ward_scan = 0,
+	next_ward_ent_scan = 0,
 	next_act_scan = 0,
 	ward_state = {},
 	act_state = {},
 	voice_alerts = {},
 	bounty_alert = nil,
+	gank_names = nil,
 	smoke_until = 0,
 	ally_furion_tp = false,
 	my_tp_active = false,
@@ -1072,6 +1074,9 @@ local function pop_watch(idx)
 	end
 end
 
+local PNAME_CACHE = {}
+local PNAME_CACHE_N = 0
+
 function M.on_particle_create(data)
 	local fc = cfg.v.fow
 	if not fc.enabled or data == nil or data.index == nil then return end
@@ -1081,15 +1086,23 @@ function M.on_particle_create(data)
 
 	local spec = EXACT_PARTICLES[pname]
 	if spec == nil then
-		if fc.cleave and (data.entity == nil or data.attachType == Enum.ParticleAttachment.PATTACH_WORLDORIGIN) then
+		local cached = PNAME_CACHE[pname]
+		if cached == false then
+			return
+		elseif cached ~= nil then
+			if cached.cleave and not (fc.cleave and (data.entity == nil or data.attachType == Enum.ParticleAttachment.PATTACH_WORLDORIGIN)) then
+				return
+			end
+			spec = cached.spec
+		else
+			local is_cleave = false
 			if pname:find("spell_great_cleave", 1, true) ~= nil then
 				spec = FALLBACK_SVEN
+				is_cleave = true
 			elseif pname:find("spell_tidebringer", 1, true) ~= nil then
 				spec = FALLBACK_KUNKKA
-			end
-		end
-		if spec == nil and fc.tp then
-			if pname:find("teleport_", 1, true) ~= nil then
+				is_cleave = true
+			elseif pname:find("teleport_", 1, true) ~= nil then
 				if pname:find("_end", 1, true) ~= nil then
 					spec = EXACT_PARTICLES.teleport_end
 				elseif pname:find("_start", 1, true) ~= nil then
@@ -1099,12 +1112,22 @@ function M.on_particle_create(data)
 				spec = EXACT_PARTICLES.furion_teleport_start
 			elseif pname:find("furion_teleport", 1, true) ~= nil and pname:find("end_team", 1, true) == nil then
 				spec = EXACT_PARTICLES.furion_teleport_fast
-			end
-		end
-		if spec == nil and fc.blinks then
-			if pname:find("effect_blink", 1, true) ~= nil
+			elseif pname:find("effect_blink", 1, true) ~= nil
 				or (pname:find("blink", 1, true) ~= nil and pname:find("_start", 1, true) ~= nil and pname:find("fall_2021", 1, true) == nil) then
 				spec = EXACT_PARTICLES.blink_dagger_start
+			end
+			if PNAME_CACHE_N > 1024 then
+				PNAME_CACHE = {}
+				PNAME_CACHE_N = 0
+			end
+			PNAME_CACHE_N = PNAME_CACHE_N + 1
+			if spec ~= nil then
+				PNAME_CACHE[pname] = { spec = spec, cleave = is_cleave }
+				if is_cleave and not (fc.cleave and (data.entity == nil or data.attachType == Enum.ParticleAttachment.PATTACH_WORLDORIGIN)) then
+					return
+				end
+			else
+				PNAME_CACHE[pname] = false
 			end
 		end
 	end
@@ -1259,7 +1282,7 @@ local function add_ward(kind, x, y, z, hero_unit, ttl, radius, is_zone, now)
 end
 
 local function update_wards(now)
-	ST.next_ward_scan = now + 0.20
+	ST.next_ward_scan = now + 0.25
 	local enemies = ST.enemy_heroes
 	for i = 1, #enemies do
 		local h = enemies[i]
@@ -1359,7 +1382,8 @@ local function update_wards(now)
 
 	local wards = ST.wards
 	local wn = #wards
-	if wn > 0 and ctx.me ~= nil then
+	if wn > 0 and ctx.me ~= nil and now >= ST.next_ward_ent_scan then
+		ST.next_ward_ent_scan = now + 0.50
 		local vis_units = NPCs.InRadius(Vector(ctx.me_x, ctx.me_y, ctx.me_z), 1600, ctx.me_team, Enum.TeamType.TEAM_ENEMY, true, true)
 		if vis_units ~= nil then
 			for j = 1, #vis_units do
@@ -1470,6 +1494,22 @@ local function update_activity(c, now)
 		for i = vn + 1, #alerts do alerts[i] = nil end
 	else
 		for i = 1, #ST.voice_alerts do ST.voice_alerts[i] = nil end
+	end
+
+	if cfg.v.fow.activity then
+		local gank_names = nil
+		local gank_n = 0
+		for _, st in pairs(ST.act_state) do
+			if st.gank_alert and st.unit ~= nil then
+				gank_n = gank_n + 1
+				local short = hero_display_name(st.unit)
+				gank_names = gank_names == nil and short or (gank_names .. ", " .. short)
+				if gank_n >= 2 then break end
+			end
+		end
+		ST.gank_names = gank_names
+	else
+		ST.gank_names = nil
 	end
 end
 
@@ -1625,16 +1665,52 @@ local function draw_world_circle(wx, wy, wz, radius, col)
 	end
 end
 
+local ts_cache = {}
+local ts_count = 0
+
+local function text_size(font, fsize, txt)
+	local t1 = ts_cache[font]
+	if t1 == nil then
+		t1 = {}
+		ts_cache[font] = t1
+	end
+	local t2 = t1[fsize]
+	if t2 == nil then
+		t2 = {}
+		t1[fsize] = t2
+	end
+	local v = t2[txt]
+	if v ~= nil then return v end
+	if ts_count > 512 then
+		ts_cache = {}
+		ts_count = 0
+		t1 = {}
+		ts_cache[font] = t1
+		t2 = {}
+		t1[fsize] = t2
+	end
+	v = Render.TextSize(font, fsize, txt)
+	t2[txt] = v
+	ts_count = ts_count + 1
+	return v
+end
+
 local function draw_alert_pill(x, y, w, h, border_col, glyph, title, detail, accent_col)
 	Render.FilledRect(Vec2(x, y), Vec2(x + w, y + h), C.PILL_BG, 6, Enum.DrawFlags.RoundCornersAll)
 	Render.Rect(Vec2(x, y), Vec2(x + w, y + h), border_col, 6, Enum.DrawFlags.RoundCornersAll, 1)
 	Render.Text(font_fa, 11, glyph, Vec2(x + 8, y + 6), accent_col)
 	Render.Text(font_bold, 11, title, Vec2(x + 24, y + 5), accent_col)
-	local dsz = Render.TextSize(font_reg, 11, detail)
+	local dsz = text_size(font_reg, 11, detail)
 	Render.Text(font_reg, 11, detail, Vec2(x + w - dsz.x - 8, y + 5), C.WHITE)
 end
 
 local function draw_alerts_hud(fc, now)
+	local has_smoke = fc.smoke and ST.smoke_until > now
+	local has_voice = fc.voice_radius and #ST.voice_alerts > 0
+	local has_bounty = fc.activity and ST.bounty_alert ~= nil and ST.bounty_alert.until_t > now
+	local has_gank = fc.activity and ST.gank_names ~= nil
+	if not has_smoke and not has_voice and not has_bounty and not has_gank then return end
+
 	ensure_fonts()
 	local screen = Render.ScreenSize()
 	local w = 230
@@ -1642,12 +1718,12 @@ local function draw_alerts_hud(fc, now)
 	local x = math.floor(screen.x * 0.5 - w * 0.5)
 	local y = 52
 
-	if fc.smoke and ST.smoke_until > now then
+	if has_smoke then
 		draw_alert_pill(x, y, w, h, C.SMOKE_BD, "\u{f72e}", loc.t("x6_fow_alert_smoke"), string.format("%.0fs", ST.smoke_until - now), C.SMOKE_TX)
 		y = y + h + 4
 	end
 
-	if fc.voice_radius and #ST.voice_alerts > 0 then
+	if has_voice then
 		local hname = hero_display_name(ST.voice_alerts[1])
 		if #ST.voice_alerts > 1 then
 			hname = hname .. " +" .. tostring(#ST.voice_alerts - 1)
@@ -1656,26 +1732,14 @@ local function draw_alerts_hud(fc, now)
 		y = y + h + 4
 	end
 
-	if fc.activity and ST.bounty_alert ~= nil and ST.bounty_alert.until_t > now then
+	if has_bounty then
 		local hname = hero_display_name(ST.bounty_alert.unit)
 		draw_alert_pill(x, y, w, h, C.BOUNTY_BD, "\u{f51e}", loc.t(ST.bounty_alert.lbl), hname, C.BOUNTY_TX)
 		y = y + h + 4
 	end
 
-	if fc.activity then
-		local gank_names = nil
-		local gank_n = 0
-		for _, st in pairs(ST.act_state) do
-			if st.gank_alert and st.unit ~= nil then
-				gank_n = gank_n + 1
-				local short = hero_display_name(st.unit)
-				gank_names = gank_names == nil and short or (gank_names .. ", " .. short)
-				if gank_n >= 2 then break end
-			end
-		end
-		if gank_names ~= nil then
-			draw_alert_pill(x, y, w, h, C.GANK_BD, "\u{f071}", loc.t("x6_fow_alert_gank"), gank_names, C.GANK_TX)
-		end
+	if has_gank then
+		draw_alert_pill(x, y, w, h, C.GANK_BD, "\u{f071}", loc.t("x6_fow_alert_gank"), ST.gank_names, C.GANK_TX)
 	end
 end
 
@@ -1729,7 +1793,7 @@ function M.on_draw(c)
 					local col = is_obs and C_OBS_MAIN or C_SEN_MAIN
 					Render.Circle(Vec2(sx, sy), 9, col, 1.5, 0, 1.0, false, 16)
 					local lbl = (w.is_zone and loc.t("x6_fow_lbl_ward_zone") or loc.t(is_obs and "x6_fow_lbl_obs" or "x6_fow_lbl_sen")) .. " " .. fmt_mmss(rem)
-					local tsz = Render.TextSize(font_bold, 11, lbl)
+					local tsz = text_size(font_bold, 11, lbl)
 					local bx = math.floor(sx - (tsz.x + 12) * 0.5)
 					local by = sy - 26
 					Render.FilledRect(Vec2(bx, by), Vec2(bx + tsz.x + 12, by + 18), C_WARD_BG, 5, Enum.DrawFlags.RoundCornersAll)
@@ -1776,8 +1840,8 @@ function M.on_draw(c)
 						t_col = Color(160, 165, 174, alpha)
 					end
 
-					local lsz = Render.TextSize(font_bold, 11, lbl_txt)
-					local tsz = Render.TextSize(font_reg, 11, t_txt)
+					local lsz = text_size(font_bold, 11, lbl_txt)
+					local tsz = text_size(font_reg, 11, t_txt)
 
 					local h = 22
 					local r = 11
@@ -1795,7 +1859,7 @@ function M.on_draw(c)
 					if m.hero_icon > 0 then
 						Render.Image(m.hero_icon, Vec2(cur_x, cy - 8), Vec2(16, 16), Color(255, 255, 255, alpha), 8, Enum.DrawFlags.RoundCornersAll, UV_ZERO, UV_ONE, 0)
 					else
-						local gsz = Render.TextSize(font_fa, 11, m.glyph)
+						local gsz = text_size(font_fa, 11, m.glyph)
 						Render.Text(font_fa, 11, m.glyph, Vec2(cur_x + math.floor((icon_w - gsz.x) * 0.5), math.floor(cy - gsz.y * 0.5)), accent)
 					end
 
@@ -1815,6 +1879,12 @@ end
 
 function M.on_game_end()
 	clear_all()
+	ST.next_ward_ent_scan = 0
+	ST.gank_names = nil
+	PNAME_CACHE = {}
+	PNAME_CACHE_N = 0
+	ts_cache = {}
+	ts_count = 0
 end
 
 return M

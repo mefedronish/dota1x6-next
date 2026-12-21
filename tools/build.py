@@ -132,6 +132,16 @@ def deploy_bundle(out_path: Path, raw_target: Path | str | None, manifest: dict)
         backup_path = backups_dir / f"{target.stem}_{stamp}{target.suffix}"
         shutil.copy2(target, backup_path)
         print(f"Backup created: {backup_path}")
+        old_backups = sorted(
+            backups_dir.glob("dota1x6_next_*.lua"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )[10:]
+        for old in old_backups:
+            try:
+                old.unlink()
+            except OSError:
+                pass
 
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(out_path, target)

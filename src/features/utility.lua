@@ -203,6 +203,11 @@ local ST = {
 	orb_seen = {},
 	cour_target_idx = 0,
 	cour_order_at = 0,
+	orb_alive = {},
+	orb_eligible = {},
+	courier = nil,
+	next_courier_npc_scan = 0,
+	midas_cache = {},
 	seen = {},
 	seen_ver = 0,
 	next_draft_check = 0,
@@ -316,15 +321,32 @@ function F.try_midas_for(unit, ctx)
 	if u.midas_keep_invis and NPC.HasState(unit, Enum.ModifierState.MODIFIER_STATE_INVISIBLE) then return end
 	if NPC.IsChannellingAbility(unit) or NPC.HasState(unit, Enum.ModifierState.MODIFIER_STATE_MUTED) or F.unit_disabled_basic(unit) then return end
 
-	local midas = NPC.GetItem(unit, K.MIDAS_CUSTOM, true) or NPC.GetItem(unit, K.MIDAS_VANILLA, true)
-	local is_patrol = false
-	if midas == nil then
-		local pm = NPC.GetItem(unit, K.MIDAS_PATROL, true)
-		if pm ~= nil and (Item.GetCurrentCharges(pm) or 0) > 0 then
-			midas = pm
-			is_patrol = true
-		end
+	local uid = Entity.GetIndex(unit)
+	local mc = ST.midas_cache[uid]
+	if mc == nil then
+		mc = { item = nil, is_patrol = false, next_t = 0 }
+		ST.midas_cache[uid] = mc
 	end
+	if mc.item ~= nil and not Entity.IsAbility(mc.item) then
+		mc.item = nil
+		mc.next_t = 0
+	end
+	if ctx.now >= mc.next_t then
+		local midas = NPC.GetItem(unit, K.MIDAS_CUSTOM, true) or NPC.GetItem(unit, K.MIDAS_VANILLA, true)
+		local is_patrol = false
+		if midas == nil then
+			local pm = NPC.GetItem(unit, K.MIDAS_PATROL, true)
+			if pm ~= nil and (Item.GetCurrentCharges(pm) or 0) > 0 then
+				midas = pm
+				is_patrol = true
+			end
+		end
+		mc.item = midas
+		mc.is_patrol = is_patrol
+		mc.next_t = ctx.now + (midas ~= nil and 0.60 or 0.80)
+	end
+	local midas = mc.item
+	local is_patrol = mc.is_patrol
 	if midas == nil then return end
 	if not Item.IsItemEnabled(midas) or not Ability.IsReady(midas) or not Ability.IsCastable(midas, NPC.GetMana(unit)) then return end
 
@@ -456,19 +478,22 @@ function F.tick_dust(ctx)
 			local dusted = NPC.HasModifier(e, K.DUST_DEBUFF_MOD)
 			local is_tp = NPC.HasAnyModifier(e, K.TP_MODS)
 			local uname = NPC.GetUnitName(e)
-			local has_invis_item = false
-			for s = 1, #K.ITEM_SLOTS do
-				local it = NPC.GetItemByIndex(e, K.ITEM_SLOTS[s])
-				if it ~= nil then
-					local iname = Ability.GetName(it)
-					if iname ~= nil and K.INVIS_ITEMS[iname] then
-						has_invis_item = true
-						break
+			local rec = ST.seen[idx]
+			local has_invis_item = rec ~= nil and rec.has_invis_item or false
+			if rec == nil or ctx.now >= (rec.invis_scan_t or 0) then
+				has_invis_item = false
+				for s = 1, #K.ITEM_SLOTS do
+					local it = NPC.GetItemByIndex(e, K.ITEM_SLOTS[s])
+					if it ~= nil then
+						local iname = Ability.GetName(it)
+						if iname ~= nil and K.INVIS_ITEMS[iname] then
+							has_invis_item = true
+							break
+						end
 					end
 				end
 			end
 			local can_invis = (uname ~= nil and K.INVIS_HEROES[uname] == true) or has_invis_item
-			local rec = ST.seen[idx]
 			if rec == nil then
 				rec = {
 					h = e,
@@ -477,6 +502,8 @@ function F.tick_dust(ctx)
 					t = ctx.now,
 					dusted = dusted,
 					tp_until = is_tp and (ctx.now + 1.0) or 0,
+					has_invis_item = has_invis_item,
+					invis_scan_t = ctx.now + 0.60,
 					can_invis = can_invis,
 					name = uname or "?",
 					seen_ver = ver,
@@ -488,6 +515,10 @@ function F.tick_dust(ctx)
 				rec.y = ey
 				rec.t = ctx.now
 				rec.dusted = dusted
+				rec.has_invis_item = has_invis_item
+				if ctx.now >= (rec.invis_scan_t or 0) then
+					rec.invis_scan_t = ctx.now + 0.60
+				end
 				rec.can_invis = can_invis
 				if is_tp then
 					rec.tp_until = ctx.now + 1.0
@@ -554,8 +585,13 @@ function F.courier_has_orb(cour)
 end
 
 function F.find_local_courier(ctx, my_pid)
+	local cached = ST.courier
+	if cached ~= nil and Entity.IsEntity(cached) and Entity.IsAlive(cached) then
+		return cached
+	end
 	local c = Couriers.GetLocal()
 	if c ~= nil and Entity.IsAlive(c) then
+		ST.courier = c
 		return c
 	end
 	local has_pid = my_pid ~= nil and my_pid >= 0
@@ -565,26 +601,32 @@ function F.find_local_courier(ctx, my_pid)
 			local cc = all_c[i]
 			if cc ~= nil and Entity.IsAlive(cc) then
 				if has_pid then
-					if Courier.GetPlayerID(cc) == my_pid then return cc end
+					if Courier.GetPlayerID(cc) == my_pid then ST.courier = cc; return cc end
 				elseif Entity.GetTeamNum(cc) == ctx.me_team then
+					ST.courier = cc
 					return cc
 				end
 			end
 		end
 	end
-	local all_npcs = NPCs.GetAll()
-	if all_npcs ~= nil then
-		for i = 1, #all_npcs do
-			local u = all_npcs[i]
-			if u ~= nil and Entity.IsAlive(u) and NPC.IsCourier(u) then
-				if has_pid then
-					if NPC.IsControllableByPlayer(u, my_pid) then return u end
-				elseif Entity.GetTeamNum(u) == ctx.me_team then
-					return u
+	if ctx.now >= ST.next_courier_npc_scan then
+		ST.next_courier_npc_scan = ctx.now + 2.0
+		local all_npcs = NPCs.GetAll()
+		if all_npcs ~= nil then
+			for i = 1, #all_npcs do
+				local u = all_npcs[i]
+				if u ~= nil and Entity.IsAlive(u) and NPC.IsCourier(u) then
+					if has_pid then
+						if NPC.IsControllableByPlayer(u, my_pid) then ST.courier = u; return u end
+					elseif Entity.GetTeamNum(u) == ctx.me_team then
+						ST.courier = u
+						return u
+					end
 				end
 			end
 		end
 	end
+	ST.courier = nil
 	return nil
 end
 
@@ -597,15 +639,25 @@ function F.tick_orbs(ctx)
 	local me = ctx.me
 	if me == nil then return end
 
+	if PhysicalItems.Count() == 0 then
+		if next(ST.orb_seen) ~= nil then
+			for k in pairs(ST.orb_seen) do ST.orb_seen[k] = nil end
+		end
+		return
+	end
+
 	local phys_list = PhysicalItems.GetAll()
 	local my_pid = net.data.local_player_id
 	if my_pid == nil or my_pid < 0 then
 		my_pid = Player.GetPlayerID(ctx.me_player)
 	end
 
-	local alive_map = {}
+	local alive_map = ST.orb_alive
+	for k in pairs(alive_map) do alive_map[k] = nil end
 	local delay = u.orbs_delay or 2
-	local eligible = {}
+	local eligible = ST.orb_eligible
+	for i = 1, #eligible do eligible[i] = nil end
+	local en = 0
 
 	if phys_list ~= nil then
 		for i = 1, #phys_list do
@@ -627,7 +679,8 @@ function F.tick_orbs(ctx)
 							end
 							if (ctx.now - seen_at) >= delay then
 								local px, py = Entity.GetAbsOriginXYZ(phys)
-								eligible[#eligible + 1] = {
+								en = en + 1
+								eligible[en] = {
 									phys = phys,
 									idx = pidx,
 									prio = prio,
@@ -894,13 +947,18 @@ function F.tick_sniper(ctx)
 	end
 
 	if ctx.now >= ST.next_sniper_check then
-		ST.next_sniper_check = ctx.now + 0.25
-		local rp = Panorama.GetPanelByName("refresh", false)
-		local is_open = rp ~= nil and F.panel_visible_refresh(rp)
-		if is_open and not ST.refresh_open then
-			ST.dismissed_refresh = false
+		if net.data.choise ~= nil or ST.refresh_open or ST.ui_manual_open then
+			ST.next_sniper_check = ctx.now + 0.25
+			local rp = Panorama.GetPanelByName("refresh", false)
+			local is_open = rp ~= nil and F.panel_visible_refresh(rp)
+			if is_open and not ST.refresh_open then
+				ST.dismissed_refresh = false
+			end
+			ST.refresh_open = is_open
+		else
+			ST.refresh_open = false
+			ST.next_sniper_check = ctx.now + 0.50
 		end
-		ST.refresh_open = is_open
 	end
 end
 
@@ -1437,6 +1495,11 @@ function M.on_game_end()
 	ST.next_orb_cast = 0
 	ST.next_deliver_cast = 0
 	ST.orb_seen = {}
+	ST.orb_alive = {}
+	ST.orb_eligible = {}
+	ST.courier = nil
+	ST.next_courier_npc_scan = 0
+	ST.midas_cache = {}
 	ST.cour_target_idx = 0
 	ST.cour_order_at = 0
 	ST.logged_no_courier = false

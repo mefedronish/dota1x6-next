@@ -94,9 +94,22 @@ local COMBO_HUD_ITEMS = {
 local ST = {
 	font = nil,
 	next_scan = 0,
+	next_check = 0,
 	last_hero = nil,
-	last_unit = nil,
+	cached_unit = nil,
+	cached_is_clone = false,
+	last_unit_idx = -1,
+	last_ab0_idx = -1,
 	last_is_clone = false,
+	last_sig = nil,
+	last_sw = 0,
+	last_sh = 0,
+	ab_root = nil,
+	inv_root = nil,
+	ab_panels = {},
+	ab_btns = {},
+	inv_panels = {},
+	vis_abs = {},
 	badges = {},
 	n_badges = 0,
 	hero_ms = {},
@@ -290,6 +303,12 @@ local SKIP_ABS = {
 	portal_warp = true,
 }
 
+local NO_BADGE_ABS = {
+	morphling_morph_agi_custom = true,
+	morphling_morph_str_custom = true,
+	morphling_morph_replicate_custom = true,
+}
+
 local function should_skip_ab_name(name)
 	if name == "" or SKIP_ABS[name] then return true end
 	if name:sub(1, 15) == "custom_ability_" or name:sub(1, 14) == "special_bonus_" then return true end
@@ -303,21 +322,77 @@ local function is_toggleable_ability(ab)
 	if Ability.IsAttributes(ab) then return false end
 	if Ability.IsPassive(ab, false) then return false end
 	local name = Ability.GetName(ab) or ""
-	if should_skip_ab_name(name) then return false end
+	if should_skip_ab_name(name) or NO_BADGE_ABS[name] then return false end
 	return true
 end
 
-local function scan_hud(unit, now, is_clone)
+local function get_cached_panel(key, name)
+	local p = ST[key]
+	if p ~= nil and p:IsValid() then
+		return p
+	end
+	p = Panorama.GetPanelByName(name, false)
+	ST[key] = p
+	return p
+end
+
+local function get_cached_child(cache, key, root, name, fallback_global)
+	local p = cache[key]
+	if p ~= nil and p:IsValid() then
+		return p
+	end
+	p = root ~= nil and root:FindChildTraverse(name) or nil
+	if p == nil and fallback_global then
+		p = Panorama.GetPanelByName(name, false)
+	end
+	cache[key] = p
+	return p
+end
+
+local function set_badge_pos(e, x0, y0, x1, y1)
+	if e.x0 ~= x0 or e.y0 ~= y0 or e.x1 ~= x1 or e.y1 ~= y1 or e.p0 == nil or e.p1 == nil then
+		e.x0 = x0
+		e.y0 = y0
+		e.x1 = x1
+		e.y1 = y1
+		e.p0 = Vec2(x0, y0)
+		e.p1 = Vec2(x1, y1)
+		e.tx_on_x = nil
+		e.tx_off_x = nil
+		e.tp_on = nil
+		e.tp_off = nil
+	end
+end
+
+local function compute_hud_sig(unit, unit_idx, is_clone)
+	local scr = Render.ScreenSize()
+	local sw = math.floor(scr.x)
+	local sh = math.floor(scr.y)
+	local sig = unit_idx * 131 + (is_clone and 17 or 3)
+	sig = sig * 31 + sw
+	sig = sig * 31 + sh
+	for i = 0, 10 do
+		local ab = NPC.GetAbilityByIndex(unit, i)
+		sig = (sig * 31 + (ab ~= nil and (Entity.GetIndex(ab) or 0) or 0)) % 2147483647
+	end
+	for i = 1, #INV_SLOTS do
+		local it = NPC.GetItemByIndex(unit, INV_SLOTS[i].idx)
+		sig = (sig * 31 + (it ~= nil and (Entity.GetIndex(it) or 0) or 0)) % 2147483647
+	end
+	return sig, sw, sh
+end
+
+local function scan_hud(unit, now, is_clone, fast_rescan)
 	local n = 0
 	local badges = ST.badges
 
-	local ab_root = Panorama.GetPanelByName("AbilitiesAndStatBranch", false)
+	local ab_root = get_cached_panel("ab_root", "AbilitiesAndStatBranch")
 	if ab_root ~= nil then
-		local vis_abs = {}
+		local vis_abs = ST.vis_abs
 		local va_n = 0
 		for i = 0, 23 do
 			local ab = NPC.GetAbilityByIndex(unit, i)
-			if ab ~= nil and not Ability.IsHidden(ab) and not Ability.IsAttributes(ab) then
+			if ab ~= nil and not Ability.IsHidden(ab) and not Ability.IsAttributes(ab) and not Ability.IsInnatePassive(ab) then
 				local aname = Ability.GetName(ab) or ""
 				if not should_skip_ab_name(aname) then
 					va_n = va_n + 1
@@ -325,14 +400,17 @@ local function scan_hud(unit, now, is_clone)
 				end
 			end
 		end
+		for i = va_n + 1, #vis_abs do
+			vis_abs[i] = nil
+		end
 
 		for slot = 0, MAX_ABIL_SLOTS - 1 do
-			local p = ab_root:FindChildTraverse("Ability" .. tostring(slot))
+			local p = get_cached_child(ST.ab_panels, slot, ab_root, "Ability" .. tostring(slot), false)
 			local ab = vis_abs[slot + 1]
 			if p ~= nil and p:IsVisible() and ab ~= nil and is_toggleable_ability(ab) then
-				local btn = p:FindChildTraverse("AbilityButton") or p
+				local btn = get_cached_child(ST.ab_btns, slot, p, "AbilityButton", false) or p
 				local b = btn:GetBounds(false)
-				if b ~= nil and b.w > 12 and b.h > 12 then
+				if b ~= nil and b.w > 12 and b.h > 12 and (b.x > 1 or b.y > 1) then
 					local ab_name = Ability.GetName(ab)
 					if ab_name ~= nil and ab_name ~= "" then
 						n = n + 1
@@ -340,17 +418,16 @@ local function scan_hud(unit, now, is_clone)
 						if e == nil then e = {}; badges[n] = e end
 						e.kind = "ab"
 						e.key = ab_name
-						e.x1 = math.floor(b.x + b.w - 2)
-						e.x0 = e.x1 - BADGE_W
-						e.y0 = math.floor(b.y + 2)
-						e.y1 = e.y0 + BADGE_H
+						local x1 = math.floor(b.x + b.w - 2)
+						local y0 = math.floor(b.y + 2)
+						set_badge_pos(e, x1 - BADGE_W, y0, x1, y0 + BADGE_H)
 					end
 				end
 			end
 		end
 	end
 
-	local inv_root = Panorama.GetPanelByName("inventory", false)
+	local inv_root = get_cached_panel("inv_root", "inventory")
 	if inv_root ~= nil then
 		for i = 1, #INV_SLOTS do
 			local s = INV_SLOTS[i]
@@ -360,23 +437,19 @@ local function scan_hud(unit, now, is_clone)
 				local is_combo = COMBO_HUD_ITEMS[key]
 				local is_armlet = (not is_clone) and (key == "armlet" or key == "berserkers_sabatons")
 				if is_combo or is_armlet then
-					local p = inv_root:FindChildTraverse(s.name)
-					if p == nil and s.idx == 16 then
-						p = Panorama.GetPanelByName(s.name, false)
-					end
+					local p = get_cached_child(ST.inv_panels, i, inv_root, s.name, s.idx == 16)
 					if p ~= nil and p:IsVisible() then
 						local b = p:GetBounds(false)
-						if b ~= nil and b.w > 12 and b.h > 12 then
+						if b ~= nil and b.w > 12 and b.h > 12 and (b.x > 1 or b.y > 1) then
 							if is_combo then
 								n = n + 1
 								local e = badges[n]
 								if e == nil then e = {}; badges[n] = e end
 								e.kind = "item"
 								e.key = key
-								e.x1 = math.floor(b.x + b.w - 2)
-								e.x0 = e.x1 - BADGE_W
-								e.y0 = math.floor(b.y + 2)
-								e.y1 = e.y0 + BADGE_H
+								local x1 = math.floor(b.x + b.w - 2)
+								local y0 = math.floor(b.y + 2)
+								set_badge_pos(e, x1 - BADGE_W, y0, x1, y0 + BADGE_H)
 							end
 							if is_armlet then
 								n = n + 1
@@ -384,10 +457,9 @@ local function scan_hud(unit, now, is_clone)
 								if e == nil then e = {}; badges[n] = e end
 								e.kind = "armlet_abuse"
 								e.key = "armlet_abuse"
-								e.x0 = math.floor(b.x + 1)
-								e.x1 = e.x0 + 46
-								e.y1 = math.floor(b.y + b.h - 1)
-								e.y0 = e.y1 - BADGE_H
+								local x0 = math.floor(b.x + 1)
+								local y1 = math.floor(b.y + b.h - 1)
+								set_badge_pos(e, x0, y1 - BADGE_H, x0 + 46, y1)
 							end
 						end
 					end
@@ -400,7 +472,7 @@ local function scan_hud(unit, now, is_clone)
 		badges[i] = nil
 	end
 	ST.n_badges = n
-	ST.next_scan = now + (n > 0 and 0.65 or 0.15)
+	ST.next_scan = now + ((fast_rescan and 0.25) or (n == 0 and 0.50) or 3.0)
 end
 
 function M.init()
@@ -413,20 +485,41 @@ function M.on_draw(draw_ctx)
 	if not draw_ctx.in_game or draw_ctx.me == nil or not draw_ctx.me_alive or Menu.Opened() then
 		ST.n_badges = 0
 		ST.next_scan = 0
+		ST.next_check = 0
+		ST.cached_unit = nil
 		return
 	end
 
-	local unit, is_clone = get_active_unit(draw_ctx.me_player, draw_ctx.me)
-	if unit == nil then
-		ST.n_badges = 0
-		return
-	end
-
-	if draw_ctx.now >= ST.next_scan or draw_ctx.now < ST.next_scan - 1.0 or ST.last_unit ~= unit or ST.last_is_clone ~= is_clone then
-		ST.last_hero = draw_ctx.me
-		ST.last_unit = unit
-		ST.last_is_clone = is_clone
-		scan_hud(unit, draw_ctx.now, is_clone)
+	local now = draw_ctx.now
+	if now >= ST.next_check or now < ST.next_check - 1.0 or ST.cached_unit == nil then
+		ST.next_check = now + 0.20
+		local u, ic = get_active_unit(draw_ctx.me_player, draw_ctx.me)
+		ST.cached_unit = u
+		ST.cached_is_clone = ic
+		if u == nil then
+			ST.n_badges = 0
+			ST.last_unit_idx = -1
+			ST.last_ab0_idx = -1
+			ST.last_sig = nil
+			return
+		end
+		local unit_idx = Entity.GetIndex(u) or -1
+		local ab0 = NPC.GetAbilityByIndex(u, 0)
+		local ab0_idx = ab0 ~= nil and (Entity.GetIndex(ab0) or 0) or 0
+		local sig, sw, sh = compute_hud_sig(u, unit_idx, ic)
+		local changed = (unit_idx ~= ST.last_unit_idx or ic ~= ST.last_is_clone or ab0_idx ~= ST.last_ab0_idx or sig ~= ST.last_sig or sw ~= ST.last_sw or sh ~= ST.last_sh)
+		if changed or now >= ST.next_scan or now < ST.next_scan - 4.0 then
+			ST.last_hero = draw_ctx.me
+			ST.last_unit_idx = unit_idx
+			ST.last_ab0_idx = ab0_idx
+			ST.last_is_clone = ic
+			ST.last_sig = sig
+			ST.last_sw = sw
+			ST.last_sh = sh
+			scan_hud(u, now, ic, changed)
+		end
+	elseif now >= ST.next_scan or now < ST.next_scan - 4.0 then
+		scan_hud(ST.cached_unit, now, ST.cached_is_clone, false)
 	end
 	if ST.n_badges == 0 then return end
 
@@ -434,6 +527,7 @@ function M.on_draw(draw_ctx)
 		ST.font = Render.LoadFont("Tahoma", Enum.FontCreate.FONTFLAG_OUTLINE, Enum.FontWeight.BOLD)
 	end
 
+	local is_clone = ST.cached_is_clone
 	local hero_id = get_hero_id(draw_ctx.me_name)
 	local hcfg = get_hero_cfg(hero_id)
 	local dis_ab = is_clone and hcfg.clone_disabled_abilities or hcfg.disabled_abilities
@@ -464,15 +558,27 @@ function M.on_draw(draw_ctx)
 
 	for i = 1, ST.n_badges do
 		local e = ST.badges[i]
-		local p0 = Vec2(e.x0, e.y0)
-		local p1 = Vec2(e.x1, e.y1)
+		local p0 = e.p0
+		local p1 = e.p1
 		if e.kind == "armlet_abuse" then
 			local bw = e.x1 - e.x0
-			local txt = arm_on and txt_ab_on or txt_ab_off
-			local sz = arm_on and ST.sz_ab_on or ST.sz_ab_off
-			Render.FilledRect(p0, p1, arm_on and C.BG_ON or C.BG_OFF, 2, Enum.DrawFlags.RoundCornersAll)
-			Render.Rect(p0, p1, arm_on and C.BD_ON or C.BD_OFF, 2, Enum.DrawFlags.RoundCornersAll, 1)
-			Render.Text(ST.font, 7, txt, Vec2(math.floor(e.x0 + (bw - sz.x) * 0.5), math.floor(e.y0 + (BADGE_H - sz.y) * 0.5)), arm_on and C.TX_ON or C.TX_OFF)
+			if arm_on then
+				if e.tp_on == nil or e.tx_on_x ~= ST.sz_ab_on.x then
+					e.tx_on_x = ST.sz_ab_on.x
+					e.tp_on = Vec2(math.floor(e.x0 + (bw - ST.sz_ab_on.x) * 0.5), math.floor(e.y0 + (BADGE_H - ST.sz_ab_on.y) * 0.5))
+				end
+				Render.FilledRect(p0, p1, C.BG_ON, 2, Enum.DrawFlags.RoundCornersAll)
+				Render.Rect(p0, p1, C.BD_ON, 2, Enum.DrawFlags.RoundCornersAll, 1)
+				Render.Text(ST.font, 7, txt_ab_on, e.tp_on, C.TX_ON)
+			else
+				if e.tp_off == nil or e.tx_off_x ~= ST.sz_ab_off.x then
+					e.tx_off_x = ST.sz_ab_off.x
+					e.tp_off = Vec2(math.floor(e.x0 + (bw - ST.sz_ab_off.x) * 0.5), math.floor(e.y0 + (BADGE_H - ST.sz_ab_off.y) * 0.5))
+				end
+				Render.FilledRect(p0, p1, C.BG_OFF, 2, Enum.DrawFlags.RoundCornersAll)
+				Render.Rect(p0, p1, C.BD_OFF, 2, Enum.DrawFlags.RoundCornersAll, 1)
+				Render.Text(ST.font, 7, txt_ab_off, e.tp_off, C.TX_OFF)
+			end
 		else
 			local on
 			if e.kind == "ab" then
@@ -481,17 +587,21 @@ function M.on_draw(draw_ctx)
 				on = not (dis_it and dis_it[e.key] == true)
 			end
 			if on then
+				if e.tp_on == nil or e.tx_on_x ~= sz_on.x then
+					e.tx_on_x = sz_on.x
+					e.tp_on = Vec2(math.floor(e.x0 + (BADGE_W - sz_on.x) * 0.5), math.floor(e.y0 + (BADGE_H - sz_on.y) * 0.5))
+				end
 				Render.FilledRect(p0, p1, C.BG_ON, 2, Enum.DrawFlags.RoundCornersAll)
 				Render.Rect(p0, p1, C.BD_ON, 2, Enum.DrawFlags.RoundCornersAll, 1)
-				local tx = math.floor(e.x0 + (BADGE_W - sz_on.x) * 0.5)
-				local ty = math.floor(e.y0 + (BADGE_H - sz_on.y) * 0.5)
-				Render.Text(ST.font, 8, txt_on, Vec2(tx, ty), C.TX_ON)
+				Render.Text(ST.font, 8, txt_on, e.tp_on, C.TX_ON)
 			else
+				if e.tp_off == nil or e.tx_off_x ~= sz_off.x then
+					e.tx_off_x = sz_off.x
+					e.tp_off = Vec2(math.floor(e.x0 + (BADGE_W - sz_off.x) * 0.5), math.floor(e.y0 + (BADGE_H - sz_off.y) * 0.5))
+				end
 				Render.FilledRect(p0, p1, C.BG_OFF, 2, Enum.DrawFlags.RoundCornersAll)
 				Render.Rect(p0, p1, C.BD_OFF, 2, Enum.DrawFlags.RoundCornersAll, 1)
-				local tx = math.floor(e.x0 + (BADGE_W - sz_off.x) * 0.5)
-				local ty = math.floor(e.y0 + (BADGE_H - sz_off.y) * 0.5)
-				Render.Text(ST.font, 8, txt_off, Vec2(tx, ty), C.TX_OFF)
+				Render.Text(ST.font, 8, txt_off, e.tp_off, C.TX_OFF)
 			end
 		end
 	end
@@ -512,7 +622,7 @@ function M.on_key(data)
 	if not ctx.in_game or not ctx.me_alive or ctx.me == nil or ST.n_badges == 0 then return true end
 	if Menu.Opened() or Input.IsInputCaptured() then return true end
 	local unit, is_clone = get_active_unit(ctx.me_player, ctx.me)
-	if unit == nil or unit ~= ST.last_unit then return true end
+	if unit == nil or (Entity.GetIndex(unit) or -1) ~= ST.last_unit_idx then return true end
 
 	local cx, cy = Input.GetCursorPos()
 	if cx == nil or cy == nil then return true end
@@ -604,9 +714,21 @@ end
 
 function M.on_game_end()
 	ST.next_scan = 0
+	ST.next_check = 0
 	ST.last_hero = nil
-	ST.last_unit = nil
+	ST.cached_unit = nil
+	ST.cached_is_clone = false
+	ST.last_unit_idx = -1
+	ST.last_ab0_idx = -1
 	ST.last_is_clone = false
+	ST.last_sig = nil
+	ST.last_sw = 0
+	ST.last_sh = 0
+	ST.ab_root = nil
+	ST.inv_root = nil
+	ST.ab_panels = {}
+	ST.ab_btns = {}
+	ST.inv_panels = {}
 	ST.n_badges = 0
 	ST.swallow_mouse_up = false
 	ST.last_click_t = 0

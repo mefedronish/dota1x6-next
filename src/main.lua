@@ -88,20 +88,20 @@ function script.OnScriptsLoaded()
 	treads.init()
 	updater.init()
 	menu.init()
-	router.add_feature(overlay)
-	router.add_feature(lethal_hud)
-	router.add_feature(farm_hud)
-	router.add_feature(dodger)
-	router.add_feature(dodger_ui)
-	router.add_feature(chain_control)
-	router.add_feature(utility)
-	router.add_feature(armlet)
-	router.add_feature(treads)
-	router.add_feature(autosave)
-	router.add_feature(fow_radar)
-	router.add_feature(meta_advisor)
-	router.add_feature(hud_toggles)
-	router.add_feature(recorder)
+	router.add_feature(overlay, "overlay")
+	router.add_feature(lethal_hud, "lethal_hud")
+	router.add_feature(farm_hud, "farm_hud")
+	router.add_feature(dodger, "dodger")
+	router.add_feature(dodger_ui, "dodger_ui")
+	router.add_feature(chain_control, "chain_control")
+	router.add_feature(utility, "utility")
+	router.add_feature(armlet, "armlet")
+	router.add_feature(treads, "treads")
+	router.add_feature(autosave, "autosave")
+	router.add_feature(fow_radar, "fow_radar")
+	router.add_feature(meta_advisor, "meta_advisor")
+	router.add_feature(hud_toggles, "hud_toggles")
+	router.add_feature(recorder, "recorder")
 	router.set_universal(hero_universal)
 	router.add_hero("npc_dota_hero_queenofpain", hero_qop)
 	router.add_hero("npc_dota_hero_arc_warden", hero_aw)
@@ -183,41 +183,58 @@ function script.OnUpdate()
 		end
 	end
 	orders.tick(ctx.now)
-	router.dispatch("on_update", ctx)
-
 	if prof_on then
+		router.dispatch_profiled("on_update", ctx)
 		log.prof_sample("update", log.now() - t0)
+	else
+		router.dispatch("on_update", ctx)
 	end
 end
 
 function script.OnUpdateEx()
 	updater.tick()
 	if not cfg.v.core.enabled then return end
+	local prof_on = cfg.v.core.profiler
 	local now = log.now()
-	net.tick(now)
-	router.dispatch("on_update_ex", now)
+	if prof_on then
+		local t_net = now
+		net.tick(now)
+		log.prof_mod("net", log.now() - t_net)
+		router.dispatch_profiled("on_update_ex", now)
+		log.prof_sample("update_ex", log.now() - now)
+	else
+		net.tick(now)
+		router.dispatch("on_update_ex", now)
+	end
 end
 
 function script.OnDraw()
 	if not cfg.v.core.enabled then return end
 	if Engine.GetUIState() ~= Enum.UIState.DOTA_GAME_UI_DOTA_INGAME then return end
 	local prof_on = cfg.v.core.profiler
-	local t0 = prof_on and log.now() or 0
-
-	router.dispatch("on_draw", ctx)
-
 	if prof_on then
+		local t0 = log.now()
+		router.dispatch_profiled("on_draw", ctx)
 		local now = log.now()
 		log.prof_sample("draw", now - t0)
 		log.prof_snapshot(now)
 		log.prof_draw()
+	else
+		router.dispatch("on_draw", ctx)
 	end
 end
 
 function script.OnFrame()
 	if not cfg.v.core.enabled then return end
 	if #router.hooks.on_frame == 0 and router.active_hero == nil then return end
-	router.dispatch("on_frame", ctx)
+	local prof_on = cfg.v.core.profiler
+	if prof_on then
+		local t0 = log.now()
+		router.dispatch_profiled("on_frame", ctx)
+		log.prof_sample("frame", log.now() - t0)
+	else
+		router.dispatch("on_frame", ctx)
+	end
 end
 
 function script.OnPrepareUnitOrders(data)

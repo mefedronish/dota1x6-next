@@ -15,6 +15,7 @@ local observer = nil
 local pre_cast = nil
 local pending_vec = nil
 local pending_casts = {}
+local last_cast = {}
 
 local function unit_key(unit)
 	if unit == nil then return 0 end
@@ -22,6 +23,17 @@ local function unit_key(unit)
 end
 
 local function notify(unit, kind, ability, target, id)
+	if unit ~= nil and ability ~= nil then
+		local k = unit_key(unit)
+		local lc = last_cast[k]
+		if lc == nil then
+			lc = { t = ctx.now, ab = ability }
+			last_cast[k] = lc
+		else
+			lc.t = ctx.now
+			lc.ab = ability
+		end
+	end
 	if observer ~= nil then
 		observer(unit, kind, ability, target, id)
 	end
@@ -98,6 +110,17 @@ end
 function M.has_pending(unit)
 	if unit == nil then return false end
 	return pending_casts[unit_key(unit)] ~= nil
+end
+
+function M.has_pending_vec()
+	return pending_vec ~= nil
+end
+
+function M.get_last_cast(unit)
+	if unit == nil then return 0, nil end
+	local lc = last_cast[unit_key(unit)]
+	if lc == nil then return 0, nil end
+	return lc.t, lc.ab
 end
 
 function M.can_issue(unit, prio, now, min_gap, is_cast)
@@ -358,6 +381,7 @@ function M.reset()
 	locks = {}
 	pending_vec = nil
 	pending_casts = {}
+	last_cast = {}
 end
 
 return M

@@ -554,6 +554,7 @@ function M.on_update(ctx)
 	if not cfg.v.chain.enabled then return end
 	if combat.is_combo_active(ctx.now) then return end
 	if not ctx.in_game or not ctx.me_alive then return end
+	if #ctx.enemies == 0 then return end
 
 	local key = cfg.v.chain.hold_key_code
 	if key ~= nil and key ~= Enum.ButtonCode.KEY_NONE then

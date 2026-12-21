@@ -288,6 +288,9 @@ local ST = {
 	fail_guard = {},
 	pending_item = {},
 	managed_abilities = {},
+	ability_to_hero = {},
+	morph_hcfg = nil,
+	morph_unit = nil,
 	next_illu_t = 0,
 	combo_active_until = 0,
 	font = nil,
@@ -364,6 +367,43 @@ end
 function M.register_managed(hero_unit, map)
 	if hero_unit == nil or type(map) ~= "table" then return end
 	ST.managed_abilities[hero_unit] = map
+	if hero_unit ~= "npc_dota_hero_morphling" then
+		for ab_name in pairs(map) do
+			if type(ab_name) == "string" and ab_name ~= "" then
+				ST.ability_to_hero[ab_name] = hero_unit
+			end
+		end
+	end
+end
+
+function M.detect_morphed_hero(unit)
+	if unit == nil then return nil end
+	for i = 0, 4 do
+		local ab = NPC.GetAbilityByIndex(unit, i)
+		if ab ~= nil then
+			local an = Ability.GetName(ab) or ""
+			if an ~= "" and an ~= "generic_hidden" and an:sub(1, 10) ~= "morphling_" then
+				local hero_unit = ST.ability_to_hero[an]
+				if hero_unit ~= nil then return hero_unit end
+			end
+		end
+	end
+	return nil
+end
+
+function M.set_morph_context(morph_hcfg, morphed_unit)
+	ST.morph_hcfg = morph_hcfg
+	ST.morph_unit = morphed_unit
+end
+
+function M.clear_morph_context()
+	ST.morph_hcfg = nil
+	ST.morph_unit = nil
+end
+
+function M.get_locked_target(lock_key)
+	local st = ST.targets[lock_key or "default"]
+	return st ~= nil and st.target or nil
 end
 
 function M.unit_dist(a, b)
@@ -378,6 +418,9 @@ function M.key_down(code, alt)
 end
 
 function M.is_key_down(hcfg)
+	if ST.morph_hcfg ~= nil then
+		return ST.morph_hcfg.enabled and M.key_down(ST.morph_hcfg.key_code, ST.morph_hcfg.key_code_alt)
+	end
 	if not hcfg or not hcfg.enabled then return false end
 	return M.key_down(hcfg.key_code, hcfg.key_code_alt)
 end
@@ -472,7 +515,12 @@ function M.has_talent(unit, mod_name)
 end
 
 function M.is_ability_enabled(hcfg, ab_name, is_clone)
-	if not hcfg or not ab_name then return true end
+	if not ab_name then return true end
+	if ST.morph_hcfg ~= nil and not is_clone then
+		local mdis = ST.morph_hcfg.disabled_abilities
+		return not (mdis and mdis[ab_name] == true)
+	end
+	if not hcfg then return true end
 	if is_clone then
 		local cdis = hcfg.clone_disabled_abilities
 		return not (cdis and cdis[ab_name] == true)
@@ -691,7 +739,7 @@ function M.release_target(lock_key)
 end
 
 function M.acquire_target(unit, ctx, hcfg, lock_key, opts)
-	local k = lock_key or "default"
+	local k = (ST.morph_hcfg ~= nil and unit == ctx.me) and "morph" or (lock_key or "default")
 	local st = ST.targets[k]
 	if st == nil then
 		st = { target = nil, lost_at = 0 }
@@ -760,7 +808,8 @@ function M.ability_ready(unit, ab, mana)
 	if ab == nil then return false end
 	if Ability.GetLevel(ab) <= 0 then return false end
 	if Ability.IsHidden(ab) or Ability.IsPassive(ab, false) then return false end
-	if not Ability.IsReady(ab) or not Ability.IsActivated(ab) then return false end
+	if Ability.IsInIndefinateCooldown(ab) or not Ability.IsReady(ab) or not Ability.IsActivated(ab) then return false end
+	if (Ability.ChargeRestoreTimeRemaining(ab) or 0) > 0 and (Ability.GetCurrentCharges(ab) or 0) <= 0 then return false end
 	local m = mana or NPC.GetMana(unit) or 0
 	return Ability.IsCastable(ab, m)
 end
@@ -929,7 +978,7 @@ function M.cast_extra_abilities(unit, target, ctx, hcfg, is_clone)
 	if unit == nil or target == nil or not hcfg then return false end
 	if not M.can_cast_spells(unit) or M.is_unit_busy(unit) then return false end
 	if M.is_banished(target) then return false end
-	local uname = NPC.GetUnitName(unit)
+	local uname = (ST.morph_unit ~= nil and unit == ctx.me) and ST.morph_unit or NPC.GetUnitName(unit)
 	local managed = uname ~= nil and ST.managed_abilities[uname] or nil
 	if managed == nil then return false end
 
@@ -945,7 +994,6 @@ function M.cast_extra_abilities(unit, target, ctx, hcfg, is_clone)
 		or NPC.HasState(target, K.MOD_ST.MODIFIER_STATE_UNTARGETABLE_ENEMY)
 	local linken_ready, block_rem, has_reflect = M.spell_defense(target, now)
 	local bad_beh = K.AB_BEH.DOTA_ABILITY_BEHAVIOR_PASSIVE
-		| K.AB_BEH.DOTA_ABILITY_BEHAVIOR_HIDDEN
 		| K.AB_BEH.DOTA_ABILITY_BEHAVIOR_CHANNELLED
 		| K.AB_BEH.DOTA_ABILITY_BEHAVIOR_VECTOR_TARGETING
 		| K.AB_BEH.DOTA_ABILITY_BEHAVIOR_TOGGLE
@@ -1420,6 +1468,8 @@ function M.reset()
 	ST.cast_guard = {}
 	ST.fail_guard = {}
 	ST.pending_item = {}
+	ST.morph_hcfg = nil
+	ST.morph_unit = nil
 	ST.next_illu_t = 0
 	ST.combo_active_until = 0
 end

@@ -96,6 +96,7 @@ local ST = {
 	watch_count = 0,
 	my_casts = {},
 	enemy_talents = {},
+	enemy_phase_cache = {},
 	my_tools = {},
 	has_dispel_tool = false,
 	last_net_ver = -1,
@@ -111,6 +112,7 @@ local ST = {
 	dispel_basic_n = 0,
 	dispel_strong_keys = {},
 	dispel_strong_n = 0,
+	dispel_dirty = false,
 	next_dispel_scan = 0,
 	last_now = 0,
 	tick_id = 0,
@@ -945,11 +947,41 @@ function F.scan_cast_phases(ctx, dg)
 			local ex, ey = Entity.GetAbsOriginXYZ(e)
 			local d2 = (ex - mx) * (ex - mx) + (ey - my) * (ey - my)
 			if d2 <= 3240000 then
-				for idx = 0, 15 do
-					local ab = NPC.GetAbilityByIndex(e, idx)
-					if ab ~= nil and Ability.IsInAbilityPhase(ab) then
-						local raw = Ability.GetName(ab)
-						local sp = ddb.BY_PHASE[raw] or ddb.BY_PHASE[ddb.normalize_name(raw)]
+				local ent_idx = Entity.GetIndex(e)
+				local ce = ST.enemy_phase_cache[ent_idx]
+				if ce == nil then
+					ce = { next_t = 0, list = {}, count = 0 }
+					ST.enemy_phase_cache[ent_idx] = ce
+				end
+				if now >= ce.next_t then
+					ce.next_t = now + 1.5
+					local ln = 0
+					local list = ce.list
+					for idx = 0, 15 do
+						local ab = NPC.GetAbilityByIndex(e, idx)
+						if ab ~= nil then
+							local raw = Ability.GetName(ab)
+							local sp = ddb.BY_PHASE[raw] or ddb.BY_PHASE[ddb.normalize_name(raw)]
+							if sp ~= nil then
+								ln = ln + 1
+								local rec_c = list[ln]
+								if rec_c == nil then
+									list[ln] = { ab = ab, sp = sp }
+								else
+									rec_c.ab = ab
+									rec_c.sp = sp
+								end
+							end
+						end
+					end
+					for j = ln + 1, #list do list[j] = nil end
+					ce.count = ln
+				end
+				for ci = 1, ce.count do
+					local entry_c = ce.list[ci]
+					local ab = entry_c.ab
+					if ab ~= nil and Entity.IsAbility(ab) and Ability.IsInAbilityPhase(ab) then
+						local sp = entry_c.sp
 						if sp ~= nil and (dg.dodge_aoe or sp.reflect or (sp.kind ~= "aoe" and sp.r == nil)) then
 							local ab_idx = Entity.GetIndex(ab)
 							local rec = ST.phase_map[ab_idx]
@@ -1091,36 +1123,34 @@ function F.dispel_targets(me, now)
 	for i = 1, #mods do
 		local mod = mods[i]
 		local name = Modifier.GetName(mod)
-		local mkey = name and (name .. ":" .. tostring(math.floor((Modifier.GetCreationTime(mod) or 0) * 10))) or nil
-		if (name == nil or not K.UNDISPELLABLE_MODS[name]) and (mkey == nil or (ST.dispel_tried[mkey] or 0) <= now) then
-			local sp = name and ddb.BY_DEBUFF[name]
+		if name ~= nil and not K.UNDISPELLABLE_MODS[name] then
+			local sp = ddb.BY_DEBUFF[name]
 			local scfg = sp and ddb.get_cfg(sp.id)
 			if (scfg and scfg.en and scfg.dispel) or (not sp and Modifier.IsDebuff(mod)) then
-				local caster = Modifier.GetCaster(mod)
-				local die = Modifier.GetDieTime(mod) or -1
-				if (caster == nil or not Entity.IsEntity(caster) or not Entity.IsSameTeam(caster, me))
-					and (die < 0 or die > now + 0.18) then
-					local forced = (name ~= nil and K.FORCE_PURGABLE_MODS[name] == true)
-					local ab = Modifier.GetAbility(mod)
-					local dispel = K.DISPEL.SPELL_DISPELLABLE_NONE
-					if ab ~= nil then
-						dispel = Ability.GetDispellableType(ab, false) or K.DISPEL.SPELL_DISPELLABLE_NONE
-						if dispel == K.DISPEL.SPELL_DISPELLABLE_NONE then
-							dispel = Ability.GetDispellableType(ab, true) or K.DISPEL.SPELL_DISPELLABLE_NONE
+				local mkey = name .. ":" .. tostring(math.floor((Modifier.GetCreationTime(mod) or 0) * 10))
+				if (ST.dispel_tried[mkey] or 0) <= now then
+					local caster = Modifier.GetCaster(mod)
+					local die = Modifier.GetDieTime(mod) or -1
+					if (caster == nil or not Entity.IsEntity(caster) or not Entity.IsSameTeam(caster, me))
+						and (die < 0 or die > now + 0.18) then
+						local forced = (K.FORCE_PURGABLE_MODS[name] == true)
+						local ab = Modifier.GetAbility(mod)
+						local dispel = K.DISPEL.SPELL_DISPELLABLE_NONE
+						if ab ~= nil then
+							dispel = Ability.GetDispellableType(ab, false) or K.DISPEL.SPELL_DISPELLABLE_NONE
+							if dispel == K.DISPEL.SPELL_DISPELLABLE_NONE then
+								dispel = Ability.GetDispellableType(ab, true) or K.DISPEL.SPELL_DISPELLABLE_NONE
+							end
 						end
-					end
-					if dispel ~= K.DISPEL.SPELL_DISPELLABLE_NO or forced then
-						local state = Modifier.GetState(mod) or 0
-						if sp ~= nil or forced or (state & K.DISPEL_STATES) ~= 0 then
-							if not forced and (dispel == K.DISPEL.SPELL_DISPELLABLE_YES_STRONG or (sp and sp.id == "it_sheepstick")) then
-								strong = name
-								if mkey ~= nil then
+						if dispel ~= K.DISPEL.SPELL_DISPELLABLE_NO or forced then
+							local state = Modifier.GetState(mod) or 0
+							if sp ~= nil or forced or (state & K.DISPEL_STATES) ~= 0 then
+								if not forced and (dispel == K.DISPEL.SPELL_DISPELLABLE_YES_STRONG or (sp and sp.id == "it_sheepstick")) then
+									strong = name
 									sn = sn + 1
 									skeys[sn] = mkey
-								end
-							elseif forced or dispel == K.DISPEL.SPELL_DISPELLABLE_YES or (sp and dispel == K.DISPEL.SPELL_DISPELLABLE_NONE) then
-								basic = name
-								if mkey ~= nil then
+								elseif forced or dispel == K.DISPEL.SPELL_DISPELLABLE_YES or (sp and dispel == K.DISPEL.SPELL_DISPELLABLE_NONE) then
+									basic = name
 									bn = bn + 1
 									bkeys[bn] = mkey
 								end
@@ -1138,13 +1168,21 @@ end
 
 function F.try_auto_dispel(ctx, dg)
 	local now = ctx.now
-	if not dg.auto_dispel or now < ST.next_dispel_scan or now - ST.last_dispel_t < 0.25 then return end
-	ST.next_dispel_scan = now + 0.10
-	if not ST.has_dispel_tool then return end
+	if not dg.auto_dispel or (not ST.dispel_dirty and now < ST.next_dispel_scan) or now - ST.last_dispel_t < 0.25 then return end
+	if not ST.has_dispel_tool then
+		ST.dispel_dirty = false
+		ST.next_dispel_scan = now + 0.40
+		return
+	end
 	local me = ctx.me
 	if NPC.IsChannellingAbility(me) then return end
 	local basic, strong = F.dispel_targets(me, now)
-	if basic == nil and strong == nil then return end
+	if basic == nil and strong == nil then
+		ST.dispel_dirty = false
+		ST.next_dispel_scan = now + 0.40
+		return
+	end
+	ST.next_dispel_scan = now + 0.10
 	local st = F.get_tool_state(ctx)
 	local in_combo = combat.is_combo_active(now)
 
@@ -1389,6 +1427,9 @@ function M.on_modifier_create(entity, modifier)
 	if mname == nil or mname == "" then return end
 
 	if entity == me then
+		if ddb.BY_DEBUFF[mname] ~= nil or Modifier.IsDebuff(modifier) then
+			ST.dispel_dirty = true
+		end
 		local caster = Modifier.GetCaster(modifier)
 		local sp_del = ddb.BY_DELAYED[mname]
 		if sp_del ~= nil then
@@ -1504,23 +1545,46 @@ function M.on_modifier_create(entity, modifier)
 	end
 end
 
+local PT_CACHE = {}
+local PT_CACHE_N = 0
+
 function M.on_particle_create(data)
 	local dg = cfg.v.dodger
 	if not dg.enabled or not dg.dodge_aoe or data == nil or data.index == nil then return end
 	local pname = data.name
 	local full = data.fullName
-	local is_meteor = (pname == "meteor_hammer_spell") or (type(full) == "string" and full:find("meteor_hammer_spell", 1, true) ~= nil)
-	local is_starforge = false
-	if not is_meteor then
-		if pname == "starforge_aoe" or pname == "gold_khanda_aoe" then
-			is_starforge = true
-		elseif type(full) == "string" then
-			is_starforge = (full:find("starforge_aoe", 1, true) ~= nil)
-				or (full:find("effect_starforge", 1, true) ~= nil)
-				or (full:find("gold_khanda_aoe", 1, true) ~= nil)
+	local key = (type(full) == "string" and full ~= "") and full or pname
+	if key == nil then return end
+	local kind = PT_CACHE[key]
+	if kind == false then return end
+	if kind == nil then
+		local is_meteor = (pname == "meteor_hammer_spell") or (type(full) == "string" and full:find("meteor_hammer_spell", 1, true) ~= nil)
+		local is_starforge = false
+		if not is_meteor then
+			if pname == "starforge_aoe" or pname == "gold_khanda_aoe" then
+				is_starforge = true
+			elseif type(full) == "string" then
+				is_starforge = (full:find("starforge_aoe", 1, true) ~= nil)
+					or (full:find("effect_starforge", 1, true) ~= nil)
+					or (full:find("gold_khanda_aoe", 1, true) ~= nil)
+			end
 		end
+		if PT_CACHE_N > 1024 then
+			PT_CACHE = {}
+			PT_CACHE_N = 0
+		end
+		PT_CACHE_N = PT_CACHE_N + 1
+		if is_meteor then
+			kind = "meteor"
+		elseif is_starforge then
+			kind = "starforge"
+		else
+			PT_CACHE[key] = false
+			return
+		end
+		PT_CACHE[key] = kind
 	end
-	if not is_meteor and not is_starforge then return end
+	local is_meteor = (kind == "meteor")
 	local me = Heroes.GetLocal()
 	if me == nil then return end
 	if data.entity ~= nil and Entity.IsEntity(data.entity) and Entity.IsSameTeam(data.entity, me) then return end
@@ -1824,6 +1888,7 @@ function M.on_game_end()
 	ST.my_casts = {}
 	M.watching_particles = false
 	ST.enemy_talents = {}
+	ST.enemy_phase_cache = {}
 	ST.my_tools = {}
 	ST.has_dispel_tool = false
 	ST.last_net_ver = -1
@@ -1835,12 +1900,15 @@ function M.on_game_end()
 	ST.last_step_t = 0
 	ST.last_dispel_t = 0
 	ST.dispel_tried = {}
+	ST.dispel_dirty = false
 	ST.next_dispel_scan = 0
 	ST.last_now = 0
 	ST.tick_id = 0
 	ST.cast_seq = 0
 	ST.proj_seq = 0
 	ST.windup_seq = 0
+	PT_CACHE = {}
+	PT_CACHE_N = 0
 end
 
 return M
