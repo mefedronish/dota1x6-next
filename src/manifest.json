@@ -1,6 +1,6 @@
 {
   "version": "0.4",
-  "build": 66,
+  "build": 67,
   "output": "dist/dota1x6_next.lua",
   "deploy_target": "scripts/dota1x6_next.lua",
   "entry": "main",
@@ -76,10 +76,6 @@
     {
       "id": "features.lethal_hud",
       "path": "src/features/lethal_hud.lua"
-    },
-    {
-      "id": "features.timers_hud",
-      "path": "src/features/timers_hud.lua"
     },
     {
       "id": "features.dodger_db",

@@ -9,13 +9,18 @@ local K = {
 	W = "morphling_adaptive_strike_custom",
 	MORPH_STR = "morphling_morph_str_custom",
 	ATTR_LEG = "morphling_attribute_legendary_custom",
+	MORPH_EXIT = "morphling_morph_replicate_custom",
 	MOD_WAVE = "modifier_morphling_waveform_custom",
+	MOD_REPLICATE = "modifier_morphling_replicate_custom",
+	MOD_LEG_STACK = "modifier_morphling_morph_custom_legendary_stack",
+	MOD_LEG_ACTIVE = "modifier_morphling_morph_custom_legendary",
 }
 
 local ST = {
 	target = nil,
 	str_auto_on = false,
 	safe_since = 0,
+	morph_entered_t = 0,
 }
 
 function M.on_update(ctx)
@@ -23,6 +28,7 @@ function M.on_update(ctx)
 		ST.target = nil
 		ST.str_auto_on = false
 		ST.safe_since = 0
+		ST.morph_entered_t = 0
 		return
 	end
 
@@ -94,6 +100,41 @@ function M.on_update(ctx)
 		end
 	end
 
+	if hcfg.enabled and hcfg.auto_exit_morph then
+		if NPC.HasModifier(me, K.MOD_REPLICATE) then
+			if ST.morph_entered_t == 0 then ST.morph_entered_t = now end
+			if (now - ST.morph_entered_t) >= 0.35 and not combat.is_unit_busy(me) and not NPC.IsChannellingAbility(me) then
+				local cur_mana = NPC.GetMana(me) or 0
+				local castable, ready = 0, 0
+				for i = 0, 3 do
+					local ab = NPC.GetAbilityByIndex(me, i)
+					if ab ~= nil and not Ability.IsHidden(ab) and not Ability.IsAttributes(ab) and not Ability.IsPassive(ab) and (Ability.GetLevel(ab) or 0) > 0 then
+						local an = Ability.GetName(ab) or ""
+						if an:sub(1, 10) ~= "morphling_" then
+							castable = castable + 1
+							if (Ability.GetCooldown(ab) or 0) <= 0.25 and cur_mana >= (Ability.GetManaCost(ab) or 0) then
+								ready = ready + 1
+							end
+						end
+					end
+				end
+				if castable > 0 and ready == 0 then
+					local ab_exit = NPC.GetAbility(me, K.MORPH_EXIT)
+					if ab_exit ~= nil and not Ability.IsHidden(ab_exit) and combat.ability_ready(me, ab_exit, cur_mana) and not combat.is_guarded(me, ab_exit, now) then
+						if orders.cast_no_target(me, ab_exit, orders.PRIO.COMBO, 0.04, 0.08, false, "x6_mp_exit") then
+							combat.guard_cast(me, ab_exit, now, 0.40)
+							return
+						end
+					end
+				end
+			end
+		else
+			ST.morph_entered_t = 0
+		end
+	else
+		ST.morph_entered_t = 0
+	end
+
 	if not combat.is_key_down(hcfg) then
 		if ST.target ~= nil then
 			combat.release_target("morph")
@@ -134,8 +175,11 @@ function M.on_update(ctx)
 		local ping = ctx.ping or 0
 
 		local ab_al = NPC.GetAbility(me, K.ATTR_LEG)
-		if combat.is_ability_enabled(hcfg, K.ATTR_LEG) and combat.ability_ready(me, ab_al, mana) and not combat.is_guarded(me, ab_al, now) then
-			if dist <= 750 then
+		if combat.is_ability_enabled(hcfg, K.ATTR_LEG) and not NPC.HasModifier(me, K.MOD_LEG_ACTIVE)
+			and combat.ability_ready(me, ab_al, mana) and not combat.is_guarded(me, ab_al, now) then
+			local mod_st = NPC.GetModifier(me, K.MOD_LEG_STACK)
+			local stacks = mod_st ~= nil and (Modifier.GetStackCount(mod_st) or 0) or 0
+			if dist <= 750 and stacks >= (hcfg.attr_leg_stacks or 8) then
 				if orders.cast_no_target(me, ab_al, orders.PRIO.COMBO, 0.04, 0.08, false, "x6_mp_al") then
 					combat.guard_cast(me, ab_al, now, 0.35)
 					return
@@ -193,6 +237,7 @@ function M.on_deactivate()
 	ST.target = nil
 	ST.str_auto_on = false
 	ST.safe_since = 0
+	ST.morph_entered_t = 0
 end
 
 function M.on_game_end()

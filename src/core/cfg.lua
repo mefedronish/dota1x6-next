@@ -24,7 +24,6 @@ M.v = {
 		stats_cdr = true,
 		fow_inspect = false,
 		lethal_hud = true,
-		timers_hud = true,
 		farm_hud = true,
 		icon_size = 22,
 		ov_item_size = 18,
@@ -604,6 +603,8 @@ M.v = {
 			shift_min_hp = 450,
 			wave_aggro = false,
 			use_attr_leg = true,
+			attr_leg_stacks = 8,
+			auto_exit_morph = true,
 		},
 		invoker = {
 			enabled = true,
@@ -622,6 +623,7 @@ M.v = {
 			tornado_open = true,
 			auto_orbs = true,
 			orb_quas_hp = 60,
+			use_leg_book = true,
 		},
 		antimage = {
 			enabled = true,

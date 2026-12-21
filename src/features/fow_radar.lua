@@ -42,6 +42,7 @@ local EXACT_PARTICLES = {
 		glyph = "\u{f111}",
 		r = 175, g = 180, b = 190,
 		fow_only = true,
+		skip_ally_r = 1000,
 		dedupe_r = 140, dedupe_t = 1.0,
 		mm_size = 650,
 	},
@@ -51,6 +52,7 @@ local EXACT_PARTICLES = {
 		glyph = "\u{f111}",
 		r = 75, g = 165, b = 255,
 		fow_only = true,
+		skip_ally_r = 1000,
 		dedupe_r = 140, dedupe_t = 1.0,
 		mm_size = 750,
 	},
@@ -60,6 +62,7 @@ local EXACT_PARTICLES = {
 		glyph = "\u{f111}",
 		r = 185, g = 95, b = 255,
 		fow_only = true,
+		skip_ally_r = 1000,
 		dedupe_r = 140, dedupe_t = 1.0,
 		mm_size = 850,
 	},
@@ -69,6 +72,7 @@ local EXACT_PARTICLES = {
 		glyph = "\u{f111}",
 		r = 255, g = 165, b = 45,
 		fow_only = true,
+		skip_ally_r = 1000,
 		dedupe_r = 140, dedupe_t = 1.0,
 		mm_size = 950,
 	},
@@ -829,6 +833,18 @@ local function near_ally(pos, radius, now)
 			end
 		end
 	end
+	local ills = ctx.my_illusions
+	if ills ~= nil then
+		for i = 1, #ills do
+			local il = ills[i]
+			if il ~= nil and Entity.IsAlive(il) then
+				local ix, iy = Entity.GetAbsOriginXYZ(il)
+				if dist2d_sq(ix, iy, pos.x, pos.y) <= r_sq then
+					return true
+				end
+			end
+		end
+	end
 	local hist = ST.ally_hist
 	local t = now or get_now()
 	for i = 1, #hist do
@@ -882,6 +898,10 @@ local function commit_marker(spec, pos, p_index, explicit_hero)
 		return nil
 	end
 	if spec.check_my_blink and (now - ST.my_blink_t) <= 1.2 and dist2d_sq(ST.my_blink_x, ST.my_blink_y, pos.x, pos.y) <= 250000 then
+		return nil
+	end
+
+	if spec.cat == "orbs" and FogOfWar.IsPointVisible(pos) then
 		return nil
 	end
 
