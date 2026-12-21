@@ -10,6 +10,7 @@
 tools/*
 !tools/x6_meta_collector.py
 !tools/meta_static_cache.json
+!tools/build.py
 
 # Ignore caches & OS artifacts inside tracked folders
 **/__pycache__/

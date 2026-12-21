@@ -389,6 +389,12 @@ local function download_and_install(target_ver, url, is_fallback)
 				log.info("script update validation failed", { len = #body })
 				return
 			end
+			local dl_ver = body:match('__cache%["core%.ver"%]%s*=%s*"v?([^"]+)"')
+			if dl_ver == nil or cmp_ver(dl_ver, target_ver) < 0 then
+				set_script_status(is_ru() and ("Релиз v" .. target_ver .. " ещё не готов (на сервере v" .. tostring(dl_ver or "?") .. ")") or ("Release v" .. target_ver .. " not ready yet (got v" .. tostring(dl_ver or "?") .. ")"))
+				log.info("script update version mismatch", { want = target_ver, got = tostring(dl_ver or "nil"), url = url })
+				return
+			end
 			if type(load) == "function" then
 				local fn, serr = load(body, "x6_script_upd", "t")
 				if fn == nil then
