@@ -1,6 +1,6 @@
 {
   "version": "0.4",
-  "build": 68,
+  "build": 69,
   "output": "dist/dota1x6_next.lua",
   "deploy_target": "scripts/dota1x6_next.lua",
   "entry": "main",

@@ -49,7 +49,20 @@ local ST = {
 	last_atk_t = 0,
 	combo_end_t = 0,
 	recent_cast = {},
+	book_active_until = 0,
+	book_cd_until = 0,
+	was_book_on = false,
 }
+
+local function find_leg_book(me)
+	local book = NPC.GetItem(me, K.LEG_BOOK, true)
+	if book ~= nil then return book end
+	local neut = NPC.GetItemByIndex(me, 16)
+	if neut ~= nil and Ability.GetName(neut) == K.LEG_BOOK then
+		return neut
+	end
+	return nil
+end
 
 local function count_orbs(me)
 	local cq, cw, ce = 0, 0, 0
@@ -107,12 +120,12 @@ local function can_invoke_spell(me, ab_name, recipe, mana, ab_inv, now)
 	return can_invoke_recipe(me, recipe, mana, ab_inv, ab)
 end
 
-local function step_invoke(me, recipe, ab_inv, now, ping)
+local function step_invoke(me, recipe, ab_inv, now, ping, book_on)
 	local cq, cw, ce = count_orbs(me)
 	if cq == recipe.q and cw == recipe.w and ce == recipe.e then
 		if orders.cast_no_target(me, ab_inv, orders.PRIO.COMBO, 0.04, 0.05, false, "x6_inv_r") then
-			combat.guard_cast(me, ab_inv, now, 0.25 + ping)
-			ST.orb_cd_until = now + 0.12 + ping
+			combat.guard_cast(me, ab_inv, now, (book_on and 0.10 or 0.22) + ping)
+			ST.orb_cd_until = now + (book_on and 0.04 or 0.08) + ping
 			return true
 		end
 		return false
@@ -138,7 +151,7 @@ local function step_invoke(me, recipe, ab_inv, now, ping)
 	local orb_ab = NPC.GetAbility(me, orb_name)
 	if orb_ab ~= nil and Ability.GetLevel(orb_ab) > 0 then
 		if orders.cast_no_target(me, orb_ab, orders.PRIO.COMBO, 0.02, 0.04, false, "x6_inv_orb") then
-			ST.orb_cd_until = now + 0.09 + ping
+			ST.orb_cd_until = now + (book_on and 0.035 or 0.06) + ping
 			return true
 		end
 	end
@@ -188,6 +201,9 @@ function M.on_update(ctx)
 		ST.last_atk_t = 0
 		ST.combo_end_t = 0
 		ST.recent_cast = {}
+		ST.book_active_until = 0
+		ST.book_cd_until = 0
+		ST.was_book_on = false
 		return
 	end
 
@@ -214,6 +230,11 @@ function M.on_update(ctx)
 	local can_spell = combat.can_cast_spells(me)
 	local ping = ctx.ping or 0
 	local ab_inv = NPC.GetAbility(me, K.INVOKE)
+	local book_on = NPC.HasModifier(me, K.MOD_LEG_BOOK) or (now < ST.book_active_until)
+	if ST.was_book_on and not book_on then
+		ST.recent_cast = {}
+	end
+	ST.was_book_on = book_on
 
 	if can_spell then
 		local b_tgt, b_rem = combat.find_banished_enemy(me, ctx, 1250)
@@ -245,7 +266,7 @@ function M.on_update(ctx)
 				for i = 1, #b_cands do
 					local c = b_cands[i]
 					if can_invoke_spell(me, c.name, c.rec, mana, ab_inv, now) then
-						if step_invoke(me, c.rec, ab_inv, now, ping) then return end
+						if step_invoke(me, c.rec, ab_inv, now, ping, book_on) then return end
 					end
 				end
 			end
@@ -259,7 +280,7 @@ function M.on_update(ctx)
 	if combat.use_items(me, target, ctx, hcfg, {
 		magic_hero = true,
 		use_eblade = true,
-		blink_offset = 450,
+		blink_offset = 580,
 	}) then
 		return
 	end
@@ -275,11 +296,13 @@ function M.on_update(ctx)
 			or NPC.HasState(target, Enum.ModifierState.MODIFIER_STATE_UNTARGETABLE_ENEMY)
 		local linken_ready, block_rem, has_reflect = combat.spell_defense(target, now)
 
-		if hcfg.use_leg_book and dist <= 1000 and not NPC.HasModifier(me, K.MOD_LEG_BOOK) then
-			local book = NPC.GetItem(me, K.LEG_BOOK, true)
-			if book ~= nil and combat.ability_ready(me, book, mana) and not combat.is_guarded(me, book, now) then
+		if hcfg.use_leg_book and dist <= 1000 and now >= ST.book_cd_until and not NPC.HasModifier(me, K.MOD_LEG_BOOK) then
+			local book = find_leg_book(me)
+			if book ~= nil and Ability.IsActivated(book) and combat.ability_ready(me, book, mana) and not combat.is_guarded(me, book, now) then
 				if orders.cast_no_target(me, book, orders.PRIO.COMBO, 0.03, 0.06, false, "x6_inv_book") then
-					combat.guard_cast(me, book, now, 0.35)
+					combat.guard_cast(me, book, now, 0.50)
+					ST.book_active_until = now + 10.0
+					ST.book_cd_until = now + 11.0
 					return
 				end
 			end
@@ -384,7 +407,7 @@ function M.on_update(ctx)
 			local ab = is_invoked_ready(me, c.name, mana, now)
 			if ab ~= nil and c.fn(ab) then
 				combat.guard_cast(me, ab, now, 0.40)
-				ST.recent_cast[c.name] = now + 0.65
+				ST.recent_cast[c.name] = now + 0.85
 				return
 			end
 		end
@@ -393,13 +416,13 @@ function M.on_update(ctx)
 			for i = 1, #cands do
 				local c = cands[i]
 				if can_invoke_spell(me, c.name, c.rec, mana, ab_inv, now) then
-					if step_invoke(me, c.rec, ab_inv, now, ping) then return end
+					if step_invoke(me, c.rec, ab_inv, now, ping, book_on) then return end
 				end
 			end
 		end
 	end
 
-	combat.orbwalk(me, target, ctx, hcfg)
+	combat.orbwalk(me, target, ctx, hcfg, { skip_extra = true })
 end
 
 function M.on_draw(ctx)
@@ -417,6 +440,9 @@ function M.on_deactivate()
 	ST.last_atk_t = 0
 	ST.combo_end_t = 0
 	ST.recent_cast = {}
+	ST.book_active_until = 0
+	ST.book_cd_until = 0
+	ST.was_book_on = false
 end
 
 function M.on_game_end()
