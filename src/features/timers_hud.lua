@@ -3,6 +3,7 @@ local ctx = use("core.ctx")
 local loc = use("core.loc")
 local net = use("core.net")
 local store = use("core.store")
+local theme = use("ui.theme")
 
 local M = {}
 
@@ -11,7 +12,7 @@ local K = {
 	W = 180,
 	HDR_H = 22,
 	ROW_H = 18,
-	PAD = 7,
+	PAD = 8,
 	BOUNTY_CYCLE = 120,
 	UPGRADE_CYCLE = 180,
 }
@@ -91,6 +92,18 @@ function M.on_draw(c)
 	if not c.in_game or c.me == nil then return end
 
 	ensure_init()
+	theme.refresh(c.now)
+	local tc = theme.C
+	C.BG = tc.bg
+	C.HDR = tc.hdr
+	C.BD = tc.bd
+	C.SEP = tc.sep
+	C.TX_TITLE = tc.t1
+	C.TX_LBL = tc.t2
+	C.TX_VAL = tc.t1
+	C.GOLD = tc.gold
+	C.GREEN = tc.ok
+	C.AMBER = tc.warn
 	if ST.dragging then
 		local cx, cy = Input.GetCursorPos()
 		if cx ~= nil and cy ~= nil then
@@ -135,11 +148,9 @@ function M.on_draw(c)
 	local total_h = K.HDR_H + n * K.ROW_H + 6
 	ST.h = total_h
 	local x0, y0 = ST.x, ST.y
-	local x1, y1 = x0 + K.W, y0 + total_h
+	local x1 = x0 + K.W
 
-	Render.FilledRect(Vec2(x0, y0), Vec2(x1, y1), C.BG, 5, Enum.DrawFlags.RoundCornersAll)
-	Render.FilledRect(Vec2(x0, y0), Vec2(x1, y0 + K.HDR_H), C.HDR, 5, Enum.DrawFlags.RoundCornersTop)
-	Render.Rect(Vec2(x0, y0), Vec2(x1, y1), C.BD, 5, Enum.DrawFlags.RoundCornersAll, 1)
+	theme.draw_frame(x0, y0, K.W, total_h, K.HDR_H, false, nil)
 
 	local title = loc.t("x6_tm_title")
 	if tp ~= nil and tp.number ~= nil and tp.number > 0 then

@@ -4,6 +4,7 @@ local loc = use("core.loc")
 local log = use("core.log")
 local net = use("core.net")
 local store = use("core.store")
+local theme = use("ui.theme")
 local DB = use("features.meta_db")
 
 local M = {}
@@ -73,6 +74,8 @@ local ST = {
 	manual_tal = nil,
 	pick_preview_hid = nil,
 	last_sig = "",
+	last_log_sig = "",
+	last_log_t = 0,
 	pick_rows = {},
 	pick_preview_items = {},
 	scout_rows = {},
@@ -1325,7 +1328,10 @@ function M.on_update_ex(now)
 		else
 			F.recompute_pick()
 		end
-		if cfg.v.core.debug then
+		local lsig = mode .. "|" .. tostring(my_hid or 0) .. "|" .. tostring(#enemies) .. "|" .. tostring(det_tal or 0)
+		if cfg.v.core.debug and lsig ~= ST.last_log_sig and (now - ST.last_log_t) >= 2.0 then
+			ST.last_log_sig = lsig
+			ST.last_log_t = now
 			log.info("meta state", {
 				mode = mode,
 				lp = ST.lp,
@@ -1349,6 +1355,24 @@ function M.on_frame(ctx)
 	end
 
 	F.ensure_fonts()
+	theme.refresh(ctx and ctx.now or nil)
+	local tc = theme.C
+	C.BG = tc.bg
+	C.HDR = tc.hdr
+	C.PANE = tc.pane
+	C.ROW_A = tc.row_a
+	C.ROW_B = tc.row_b
+	C.CARD = tc.card
+	C.CARD_SEL = tc.card_sel
+	C.BORDER = tc.bd
+	C.BORDER_SEL = tc.accent
+	C.BTN = tc.btn
+	C.TEXT = tc.t1
+	C.MUTED = tc.t3
+	C.GOLD = tc.gold
+	C.GREEN = tc.ok
+	C.CYAN = tc.info
+	C.RED = tc.danger
 	local s = (cfg.v.meta.scale or 100) / 100
 	local w = math.floor(((ST.mode == "match") and K.MATCH_W or K.PICK_W) * s)
 	ST.win_w = w
@@ -1359,9 +1383,7 @@ function M.on_frame(ctx)
 	local x, y = ST.x, ST.y
 
 	local body_h = ST.collapsed and hdr_h or ST.win_h
-	Render.FilledRect(Vec2(x, y), Vec2(x + w, y + body_h), C.BG, 7, Enum.DrawFlags.RoundCornersAll)
-	Render.FilledRect(Vec2(x, y), Vec2(x + w, y + hdr_h), C.HDR, 7, ST.collapsed and Enum.DrawFlags.RoundCornersAll or Enum.DrawFlags.RoundCornersTop)
-	Render.Rect(Vec2(x, y), Vec2(x + w, y + body_h), C.BORDER, 7, Enum.DrawFlags.RoundCornersAll, 1)
+	theme.draw_frame(x, y, w, body_h, hdr_h, ST.collapsed, nil)
 
 	F.set_rect(ST.rects.hdr, x, y, w, hdr_h)
 	Render.Text(ST.f_fa, math.floor(12 * s), "\u{f080}", Vec2(x + math.floor(10 * s), y + math.floor(8 * s)), C.GOLD)

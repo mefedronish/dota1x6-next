@@ -65,8 +65,7 @@ M.v = {
 		orbs_delay = 2,
 		orbs_deliver = false,
 		draft = false,
-		draft_hero1 = 0,
-		draft_hero2 = 0,
+		draft_heroes = {},
 		draft_delay = 0.6,
 		treasure = true,
 		treasure_autodig = false,
@@ -602,6 +601,7 @@ M.v = {
 			disabled_abilities = {},
 			auto_shift_str = true,
 			shift_hp_pct = 32,
+			shift_min_hp = 450,
 			wave_aggro = false,
 			use_attr_leg = true,
 		},
@@ -620,6 +620,8 @@ M.v = {
 			disabled_abilities = {},
 			auto_invoke = true,
 			tornado_open = true,
+			auto_orbs = true,
+			orb_quas_hp = 60,
 		},
 		antimage = {
 			enabled = true,
@@ -1290,6 +1292,20 @@ function M.multi_select(parent, tbl, field, key, items, expanded, tip_key, on_ch
 			map[id] = this:Get(id)
 		end
 		if on_change then on_change(map, this) end
+	end, true)
+	return w
+end
+
+function M.multi_select_order(parent, tbl, field, key, items, expanded, tip_key, on_change)
+	local w = parent:MultiSelect(key, items, expanded ~= false)
+	w:DragAllowed(true)
+	loc.label(w, key)
+	if tip_key then loc.tip(w, tip_key) end
+	tbl[field] = {}
+	w:SetCallback(function(this)
+		local list = this:ListEnabled() or {}
+		tbl[field] = list
+		if on_change then on_change(list, this) end
 	end, true)
 	return w
 end

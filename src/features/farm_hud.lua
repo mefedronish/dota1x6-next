@@ -2,6 +2,7 @@ local cfg = use("core.cfg")
 local ctx = use("core.ctx")
 local loc = use("core.loc")
 local store = use("core.store")
+local theme = use("ui.theme")
 local item_icons = use("core.item_icons")
 local farm_core = use("core.farm_core")
 local aw_farm = use("heroes.arc_warden_farm")
@@ -73,36 +74,15 @@ local ST = {
 }
 
 local function refresh_theme(now)
-	if now < ST.next_theme_t then return end
-	ST.next_theme_t = now + 2.0
-	local bg = Menu.Style("main_background")
-	if bg ~= nil and bg.r ~= nil then
-		TH.bg = Color(bg.r, bg.g, bg.b, 228)
-	end
-	local hdr = Menu.Style("button_background")
-	if hdr ~= nil and hdr.r ~= nil then
-		TH.hdr = Color(hdr.r, hdr.g, hdr.b, 240)
-	end
-	local bd = Menu.Style("outline")
-	if bd ~= nil and bd.r ~= nil then
-		TH.bd = Color(bd.r, bd.g, bd.b, 210)
-	end
-	local ac = Menu.Style("primary")
-	if ac ~= nil and ac.r ~= nil then
-		TH.accent = Color(ac.r, ac.g, ac.b, 255)
-	end
-	local t1 = Menu.Style("active_widgets_text")
-	if t1 ~= nil and t1.r ~= nil then
-		TH.t1 = Color(t1.r, t1.g, t1.b, 255)
-	end
-	local t2 = Menu.Style("primary_widgets_text")
-	if t2 ~= nil and t2.r ~= nil then
-		TH.t2 = Color(t2.r, t2.g, t2.b, 255)
-	end
-	local t3 = Menu.Style("section_group_text")
-	if t3 ~= nil and t3.r ~= nil then
-		TH.t3 = Color(t3.r, t3.g, t3.b, 255)
-	end
+	theme.refresh(now)
+	local tc = theme.C
+	TH.bg = tc.bg
+	TH.hdr = tc.hdr
+	TH.bd = tc.bd
+	TH.accent = tc.accent
+	TH.t1 = tc.t1
+	TH.t2 = tc.t2
+	TH.t3 = tc.t3
 end
 
 local function ensure_init(now)
@@ -164,10 +144,8 @@ local function update_drag(w, h)
 end
 
 local function draw_shell(x0, y0, w, h, hero_name, title, pill_txt, pill_bg, pill_tx, is_hit)
-	local x1, y1 = x0 + w, y0 + h
-	Render.FilledRect(Vec2(x0, y0), Vec2(x1, y1), TH.bg, 5, K.ROUND_ALL)
-	Render.FilledRect(Vec2(x0, y0), Vec2(x1, y0 + K.HDR_H), TH.hdr, 5, K.ROUND_TOP)
-	Render.Rect(Vec2(x0, y0), Vec2(x1, y1), is_hit and TH.bd_hit or TH.bd, 5, K.ROUND_ALL, is_hit and 1.5 or 1)
+	local x1 = x0 + w
+	theme.draw_frame(x0, y0, w, h, K.HDR_H, false, is_hit and TH.bd_hit or nil)
 
 	local icon = get_hero_icon(hero_name)
 	local tx = x0 + K.PAD

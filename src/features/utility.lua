@@ -9,8 +9,7 @@ local ddb = use("features.dodger_db")
 local purple_db = use("features.purple_db")
 
 local M = {
-	DRAFT_NAMES = { "-" },
-	DRAFT_UNITS = { false },
+	DRAFT_ITEMS = {},
 }
 
 do
@@ -25,8 +24,8 @@ do
 		return a.name < b.name
 	end)
 	for i = 1, #list do
-		M.DRAFT_NAMES[i + 1] = list[i].name
-		M.DRAFT_UNITS[i + 1] = list[i].unit
+		local u = list[i].unit
+		M.DRAFT_ITEMS[i] = { u, "panorama/images/heroes/icons/" .. u .. "_png.vtex_c", false }
 	end
 end
 
@@ -773,14 +772,16 @@ function F.tick_draft(now)
 	local picked = type(cp.player_list) == "table" and cp.player_list.picked_heroes or nil
 	local banned = cp.banned_heroes
 
-	local c1 = M.DRAFT_UNITS[(u.draft_hero1 or 0) + 1]
-	local c2 = M.DRAFT_UNITS[(u.draft_hero2 or 0) + 1]
+	local list = u.draft_heroes
 	local pick_unit = nil
-
-	if c1 and not F.value_in_table(banned, c1) and (same_heroes or not F.value_in_table(picked, c1)) then
-		pick_unit = c1
-	elseif c2 and not F.value_in_table(banned, c2) and (same_heroes or not F.value_in_table(picked, c2)) then
-		pick_unit = c2
+	if type(list) == "table" then
+		for i = 1, #list do
+			local cand = list[i]
+			if type(cand) == "string" and cand ~= "" and not F.value_in_table(banned, cand) and (same_heroes or not F.value_in_table(picked, cand)) then
+				pick_unit = cand
+				break
+			end
+		end
 	end
 
 	if pick_unit ~= nil then

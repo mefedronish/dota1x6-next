@@ -1,6 +1,6 @@
 {
   "version": "0.4",
-  "build": 65,
+  "build": 66,
   "output": "dist/dota1x6_next.lua",
   "deploy_target": "scripts/dota1x6_next.lua",
   "entry": "main",
@@ -56,6 +56,10 @@
     {
       "id": "core.farm_core",
       "path": "src/core/farm_core.lua"
+    },
+    {
+      "id": "ui.theme",
+      "path": "src/ui/theme.lua"
     },
     {
       "id": "ui.hud_toggles",

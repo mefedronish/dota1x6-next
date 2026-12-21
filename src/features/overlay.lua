@@ -2,6 +2,7 @@ local cfg = use("core.cfg")
 local loc = use("core.loc")
 local net = use("core.net")
 local store = use("core.store")
+local theme = use("ui.theme")
 
 local M = {}
 
@@ -905,9 +906,7 @@ local function draw_glyph_panel(ctx)
 	local p0 = Vec2(x, y)
 	local p1 = Vec2(x + panel_w, y + total_h)
 
-	Render.FilledRect(p0, p1, C_BG_PANEL, 7, Enum.DrawFlags.RoundCornersAll)
-	Render.FilledRect(p0, Vec2(x + panel_w, y + header_h), C_HDR_BG, 7, Enum.DrawFlags.RoundCornersTop)
-	Render.Rect(p0, p1, C_BORDER_PANEL, 7, Enum.DrawFlags.RoundCornersAll, 1)
+	theme.draw_frame(x, y, panel_w, total_h, header_h, false, nil)
 
 	local gsz = Render.TextSize(font_fa, 11, "\u{f3ed}")
 	Render.Text(font_fa, 11, "\u{f3ed}", Vec2(x + 8, math.floor(y + (header_h - gsz.y) * 0.5)), C_TEXT)
@@ -1042,9 +1041,7 @@ local function draw_fow_intel_panel(ctx)
 	local p0 = Vec2(x, y)
 	local p1 = Vec2(x + panel_w, y + total_h)
 
-	Render.FilledRect(p0, p1, C_BG_PANEL, 7, Enum.DrawFlags.RoundCornersAll)
-	Render.FilledRect(p0, Vec2(x + panel_w, y + header_h), C_HDR_BG, 7, Enum.DrawFlags.RoundCornersTop)
-	Render.Rect(p0, p1, C_BORDER_PANEL, 7, Enum.DrawFlags.RoundCornersAll, 1)
+	theme.draw_frame(x, y, panel_w, total_h, header_h, false, nil)
 	Render.Text(font_bold, 11, loc.t("x6_ov_fow_intel_title"), Vec2(x + 8, y + 5), C_ACTIVE)
 
 	local ry = y + header_h + 2
@@ -1062,6 +1059,16 @@ function M.on_draw(ctx)
 	local ov = cfg.v.overlay
 	if not ov.enabled or not ctx.in_game then return end
 	ensure_fonts()
+	theme.refresh(ctx.now)
+	local tc = theme.C
+	C_BG_PANEL = tc.bg
+	C_HDR_BG = tc.hdr
+	C_BORDER_PANEL = tc.bd
+	C_MUTED = tc.t3
+	C_TEXT = tc.t1
+	C_READY = tc.ok
+	C_ACTIVE = tc.warn
+	C_GLYPH_CD = tc.danger
 
 	local show_ab = ov.abilities
 	local show_it = ov.items

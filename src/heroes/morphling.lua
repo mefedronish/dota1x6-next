@@ -15,12 +15,14 @@ local K = {
 local ST = {
 	target = nil,
 	str_auto_on = false,
+	safe_since = 0,
 }
 
 function M.on_update(ctx)
 	if not ctx.in_game or not ctx.me_alive or ctx.me == nil then
 		ST.target = nil
 		ST.str_auto_on = false
+		ST.safe_since = 0
 		return
 	end
 
@@ -31,36 +33,63 @@ function M.on_update(ctx)
 	if hcfg.enabled and hcfg.auto_shift_str then
 		local ab_str = NPC.GetAbility(me, K.MORPH_STR)
 		if ab_str ~= nil and Ability.GetLevel(ab_str) > 0 then
-			local str_on = Ability.GetToggleState(ab_str)
-			local hp = Entity.GetHealth(me) or 1
-			local max_hp = math.max(1, Entity.GetMaxHealth(me) or 1)
-			local hp_pct = (hp / max_hp) * 100
-			local thresh = hcfg.shift_hp_pct or 32
-			local enemy_near = false
-			local enemies = ctx.enemies
-			for i = 1, #enemies do
-				local e = enemies[i]
-				if e ~= nil and Entity.IsAlive(e) and not Entity.IsDormant(e) and combat.unit_dist(me, e) <= 1400 then
-					enemy_near = true
-					break
-				end
-			end
-			if hp_pct <= thresh and enemy_near then
-				if not str_on and not combat.is_guarded(me, ab_str, now) then
-					if orders.toggle(me, ab_str, orders.PRIO.DODGE, 0.04, 0.15, false, "x6_mp_str_on") then
-						combat.guard_cast(me, ab_str, now, 0.30)
-						ST.str_auto_on = true
+			local silenced = NPC.HasState(me, Enum.ModifierState.MODIFIER_STATE_SILENCED)
+			local stunned = NPC.HasState(me, Enum.ModifierState.MODIFIER_STATE_STUNNED)
+			local has_shard = NPC.HasModifier(me, "modifier_item_aghanims_shard")
+			if not silenced and (not stunned or has_shard) then
+				local str_on = Ability.GetToggleState(ab_str)
+				local hp = Entity.GetHealth(me) or 1
+				local max_hp = math.max(1, Entity.GetMaxHealth(me) or 1)
+				local hp_pct = (hp / max_hp) * 100
+				local thresh = hcfg.shift_hp_pct or 32
+				local min_hp = hcfg.shift_min_hp or 450
+				local enemy_near = false
+				local attackers = 0
+				local my_pos = Entity.GetAbsOrigin(me)
+				local enemies = ctx.enemies
+				for i = 1, #enemies do
+					local e = enemies[i]
+					if e ~= nil and Entity.IsAlive(e) and not Entity.IsDormant(e) then
+						local d = combat.unit_dist(me, e)
+						if d <= 1400 then
+							enemy_near = true
+							if d <= 900 and (NPC.IsAttacking(e) or (NPC.GetTimeToFacePosition(e, my_pos) or 1.0) <= 0.25) then
+								attackers = attackers + 1
+							end
+						end
 					end
 				end
-			elseif ST.str_auto_on and str_on and (hp_pct >= (thresh + 16) or not enemy_near) then
-				if not combat.is_guarded(me, ab_str, now) then
-					if orders.toggle(me, ab_str, orders.PRIO.UTILITY, 0.04, 0.15, false, "x6_mp_str_off") then
-						combat.guard_cast(me, ab_str, now, 0.30)
-						ST.str_auto_on = false
-					end
+				if enemy_near then
+					ST.safe_since = 0
+				elseif ST.safe_since == 0 then
+					ST.safe_since = now
 				end
-			elseif ST.str_auto_on and not str_on then
-				ST.str_auto_on = false
+				local need_str = enemy_near and (
+					hp_pct <= thresh
+					or hp <= min_hp
+					or (attackers > 0 and hp <= min_hp * 1.35)
+					or (stunned and hp_pct <= (thresh + 15))
+				)
+				if need_str then
+					if not str_on and not combat.is_guarded(me, ab_str, now) then
+						if orders.toggle(me, ab_str, orders.PRIO.DODGE, 0.04, 0.15, false, "x6_mp_str_on") then
+							combat.guard_cast(me, ab_str, now, 0.30)
+							ST.str_auto_on = true
+						end
+					end
+				elseif ST.str_auto_on and str_on and (
+					(hp_pct >= (thresh + 16) and hp >= min_hp * 1.35)
+					or (not enemy_near and ST.safe_since > 0 and (now - ST.safe_since) >= 0.6)
+				) then
+					if not combat.is_guarded(me, ab_str, now) then
+						if orders.toggle(me, ab_str, orders.PRIO.UTILITY, 0.04, 0.15, false, "x6_mp_str_off") then
+							combat.guard_cast(me, ab_str, now, 0.30)
+							ST.str_auto_on = false
+						end
+					end
+				elseif ST.str_auto_on and not str_on then
+					ST.str_auto_on = false
+				end
 			end
 		end
 	end
@@ -163,6 +192,7 @@ function M.on_deactivate()
 	combat.release_target("morph")
 	ST.target = nil
 	ST.str_auto_on = false
+	ST.safe_since = 0
 end
 
 function M.on_game_end()

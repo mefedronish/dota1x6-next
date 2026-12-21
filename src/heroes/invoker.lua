@@ -13,6 +13,7 @@ local K = {
 	MOD_W = "modifier_invoker_wex_custom",
 	MOD_E = "modifier_invoker_exort_custom",
 	MOD_ALAC = "modifier_invoker_alacrity_custom",
+	MOD_GHOST = "modifier_invoker_ghost_walk_custom",
 	TORNADO = "invoker_tornado_custom",
 	EMP = "invoker_emp_custom",
 	METEOR = "invoker_chaos_meteor_custom",
@@ -38,6 +39,8 @@ local REC = {
 
 local ST = {
 	target = nil,
+	orb_next_t = 0,
+	last_atk_t = 0,
 }
 
 local function count_orbs(me)
@@ -129,23 +132,62 @@ local function try_spell_or_invoke(me, hcfg, ab_name, recipe, mana, now, cast_fn
 	return false
 end
 
+local function run_auto_orbs(me, hcfg, now)
+	if not hcfg.auto_orbs or now < ST.orb_next_t then return end
+	if combat.is_unit_busy(me) or NPC.IsChannellingAbility(me) then return end
+	if NPC.HasModifier(me, K.MOD_GHOST) or NPC.HasState(me, Enum.ModifierState.MODIFIER_STATE_INVISIBLE) then return end
+	if not combat.can_cast_spells(me) then return end
+
+	local attacking = NPC.IsAttacking(me)
+	if attacking then ST.last_atk_t = now end
+
+	local cq, cw, ce = count_orbs(me)
+	local hp = Entity.GetHealth(me) or 1
+	local max_hp = math.max(1, Entity.GetMaxHealth(me) or 1)
+	local hp_pct = (hp / max_hp) * 100
+
+	local ab_q = NPC.GetAbility(me, K.ORB_Q)
+	local ab_w = NPC.GetAbility(me, K.ORB_W)
+	local ab_e = NPC.GetAbility(me, K.ORB_E)
+
+	local want_ab, cur_cnt = nil, 3
+	if hp_pct <= (hcfg.orb_quas_hp or 60) and ab_q ~= nil and Ability.GetLevel(ab_q) > 0 then
+		want_ab, cur_cnt = ab_q, cq
+	elseif (attacking or (now - ST.last_atk_t) <= 0.45) and ab_e ~= nil and Ability.GetLevel(ab_e) > 0 then
+		want_ab, cur_cnt = ab_e, ce
+	elseif NPC.IsRunning(me) and ab_w ~= nil and Ability.GetLevel(ab_w) > 0 then
+		want_ab, cur_cnt = ab_w, cw
+	end
+
+	if want_ab ~= nil and cur_cnt < 3 then
+		if orders.cast_no_target(me, want_ab, orders.PRIO.UTILITY, 0.03, 0.08, false, "x6_inv_orb") then
+			ST.orb_next_t = now + 0.12
+		end
+	end
+end
+
 function M.on_update(ctx)
 	if not ctx.in_game or not ctx.me_alive or ctx.me == nil then
 		ST.target = nil
+		ST.orb_next_t = 0
+		ST.last_atk_t = 0
 		return
 	end
 
 	local hcfg = cfg.v.heroes.invoker
+	local me = ctx.me
+	local now = ctx.now
 	if not combat.is_key_down(hcfg) then
 		if ST.target ~= nil then
 			combat.release_target("inv")
 			ST.target = nil
 		end
+		if hcfg.enabled then
+			run_auto_orbs(me, hcfg, now)
+		end
 		return
 	end
 
-	local me = ctx.me
-	local now = ctx.now
 	combat.mark_combo_active(now)
 	if combat.is_unit_busy(me) then return end
 
