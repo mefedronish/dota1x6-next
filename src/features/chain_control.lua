@@ -773,7 +773,7 @@ function M.on_draw(ctx)
 	if not ctx.in_game then return end
 
 	if ST.font == nil then
-		ST.font = Render.LoadFont("MuseoSansEx", Enum.FontCreate.FONTFLAG_ANTIALIAS, 600)
+		ST.font = Render.LoadFont("Segoe UI", Enum.FontCreate.FONTFLAG_ANTIALIAS | Enum.FontCreate.FONTFLAG_DROPSHADOW, 600)
 	end
 
 	for i = 1, ST.hud_count do

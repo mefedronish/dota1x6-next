@@ -1311,6 +1311,35 @@ local function is_own_aoe_pos(px, py, now)
 	return false
 end
 
+local function record_own_aoe(px, py, now)
+	local casts = ST.my_casts
+	if #casts >= 12 then table.remove(casts, 1) end
+	casts[#casts + 1] = { x = px, y = py, t = now }
+end
+
+local function purge_own_pt_aoe(px, py, id)
+	local aoes = ST.aoes
+	for i = #aoes, 1, -1 do
+		local cur = aoes[i]
+		if cur.ent == nil and (id == nil or cur.id == id) then
+			local dx = px - cur.x
+			local dy = py - cur.y
+			if (dx * dx + dy * dy) <= 48400 then
+				aoes[i] = aoes[#aoes]
+				aoes[#aoes] = nil
+			end
+		end
+	end
+end
+
+local function is_tracked_own_aoe_ability(ability)
+	local aname = Ability.GetName(ability) or ""
+	return aname:find("meteor_hammer", 1, true) ~= nil
+		or aname:find("starforge", 1, true) ~= nil
+		or aname:find("gold_khanda", 1, true) ~= nil
+		or aname:find("chaos_meteor", 1, true) ~= nil
+end
+
 function M.on_order(data)
 	local dg = cfg.v.dodger
 	if not dg.enabled or not dg.dodge_aoe or data == nil or data.ability == nil then return true end
@@ -1318,17 +1347,21 @@ function M.on_order(data)
 	local me = Heroes.GetLocal()
 	if me == nil then return true end
 	if data.npc ~= nil and data.npc ~= me and not Entity.IsSameTeam(data.npc, me) then return true end
-	local aname = Ability.GetName(data.ability) or ""
-	if aname:find("meteor_hammer", 1, true) ~= nil
-		or aname:find("starforge", 1, true) ~= nil
-		or aname:find("gold_khanda", 1, true) ~= nil
-		or aname:find("chaos_meteor", 1, true) ~= nil then
-		local casts = ST.my_casts
-		if #casts >= 12 then table.remove(casts, 1) end
-		casts[#casts + 1] = { x = data.position.x, y = data.position.y, t = GameRules.GetGameTime() }
+	if is_tracked_own_aoe_ability(data.ability) then
+		record_own_aoe(data.position.x, data.position.y, GameRules.GetGameTime())
 	end
 	return true
 end
+
+orders.set_cast_pos_hook(function(unit, ability, pos)
+	local dg = cfg.v.dodger
+	if not dg.enabled or not dg.dodge_aoe or ability == nil or pos == nil then return end
+	if is_tracked_own_aoe_ability(ability) then
+		local now = GameRules.GetGameTime()
+		record_own_aoe(pos.x, pos.y, now)
+		purge_own_pt_aoe(pos.x, pos.y, nil)
+	end
+end)
 
 function M.on_linear_projectile_create(data)
 	local dg = cfg.v.dodger
@@ -1456,7 +1489,18 @@ function M.on_modifier_create(entity, modifier)
 		return
 	end
 
-	if Entity.IsSameTeam(entity, me) then return end
+	if Entity.IsSameTeam(entity, me) then
+		if dg.dodge_aoe and not Entity.IsHero(entity) then
+			local sp_own = ddb.BY_THINKER[mname]
+			if sp_own ~= nil and (sp_own.id == "it_starforge" or sp_own.id == "it_meteor" or sp_own.id == "invoker_meteor") then
+				local ax, ay = Entity.GetAbsOriginXYZ(entity)
+				local now = GameRules.GetGameTime()
+				record_own_aoe(ax, ay, now)
+				purge_own_pt_aoe(ax, ay, sp_own.id)
+			end
+		end
+		return
+	end
 
 	if Entity.IsHero(entity) then
 		if not dg.dodge_aoe then return end
@@ -1565,7 +1609,12 @@ function M.on_particle_create(data)
 				is_starforge = true
 			elseif type(full) == "string" then
 				is_starforge = (full:find("starforge_aoe", 1, true) ~= nil)
-					or (full:find("effect_starforge", 1, true) ~= nil)
+					or (full:find("effect_starforge", 1, true) ~= nil
+						and full:find("blast", 1, true) == nil
+						and full:find("impact", 1, true) == nil
+						and full:find("spell", 1, true) == nil
+						and full:find("cast", 1, true) == nil
+						and full:find("debuff", 1, true) == nil)
 					or (full:find("gold_khanda_aoe", 1, true) ~= nil)
 			end
 		end
@@ -1819,7 +1868,7 @@ function M.on_draw(ctx)
 	if #ST.aoes == 0 and #ST.windups == 0 and #ST.lins == 0 and #ST.projs == 0 then return end
 
 	if ST.font == nil then
-		ST.font = Render.LoadFont("MuseoSansEx", Enum.FontCreate.FONTFLAG_ANTIALIAS, Enum.FontWeight.BOLD)
+		ST.font = Render.LoadFont("Segoe UI", Enum.FontCreate.FONTFLAG_ANTIALIAS | Enum.FontCreate.FONTFLAG_DROPSHADOW, Enum.FontWeight.BOLD)
 	end
 
 	local now = ctx.now

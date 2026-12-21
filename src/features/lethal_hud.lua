@@ -67,7 +67,7 @@ local ST = {
 
 local function ensure_font()
 	if ST.font == nil then
-		ST.font = Render.LoadFont("Tahoma", Enum.FontCreate.FONTFLAG_OUTLINE, Enum.FontWeight.BOLD)
+		ST.font = Render.LoadFont("Segoe UI", Enum.FontCreate.FONTFLAG_ANTIALIAS | Enum.FontCreate.FONTFLAG_DROPSHADOW, Enum.FontWeight.BOLD)
 	end
 	return ST.font
 end
@@ -491,8 +491,8 @@ local HERO_HANDLERS = {
 		Render.Rect(Vec2(x0, y0), Vec2(x0 + bw, y0 + bh), col, 3, Enum.DrawFlags.RoundCornersAll, 1)
 		local font = ensure_font()
 		local txt = string.format("%.1fs", rem)
-		local ts = Render.TextSize(font, 9, txt)
-		Render.Text(font, 9, txt, Vec2(math.floor(scr.x - ts.x * 0.5), y0 + 1), C.TX_WHITE)
+		local ts = Render.TextSize(font, 10, txt)
+		Render.Text(font, 10, txt, Vec2(math.floor(scr.x - ts.x * 0.5), math.floor(y0 + (bh - ts.y) * 0.5)), C.TX_WHITE)
 	end,
 
 	npc_dota_hero_terrorblade = function(me, c)

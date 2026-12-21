@@ -259,8 +259,8 @@ local F = {}
 function F.ensure_fonts()
 	if ST.fonts_ok then return end
 	ST.fonts_ok = true
-	ST.f_bold = Render.LoadFont("MuseoSansEx", Enum.FontCreate.FONTFLAG_ANTIALIAS, Enum.FontWeight.BOLD)
-	ST.f_reg = Render.LoadFont("MuseoSansEx", Enum.FontCreate.FONTFLAG_ANTIALIAS, Enum.FontWeight.NORMAL)
+	ST.f_bold = Render.LoadFont("Segoe UI", Enum.FontCreate.FONTFLAG_ANTIALIAS, Enum.FontWeight.BOLD)
+	ST.f_reg = Render.LoadFont("Segoe UI", Enum.FontCreate.FONTFLAG_ANTIALIAS, Enum.FontWeight.NORMAL)
 end
 
 function F.set_rect(r, x, y, w, h)

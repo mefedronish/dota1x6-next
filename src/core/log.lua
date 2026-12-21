@@ -167,7 +167,7 @@ end
 function M.prof_draw()
 	if not cfg.v.core.profiler_hud then return end
 	if prof.font == nil then
-		prof.font = Render.LoadFont("MuseoSansEx", Enum.FontCreate.FONTFLAG_ANTIALIAS, 500)
+		prof.font = Render.LoadFont("Segoe UI", Enum.FontCreate.FONTFLAG_ANTIALIAS, 500)
 	end
 	local screen = Render.ScreenSize()
 	local w, h = 236, 162

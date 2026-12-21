@@ -7,16 +7,16 @@ local combat = use("heroes.combat_core")
 local M = {}
 
 local C = {
-	BG_ON = Color(12, 26, 18, 135),
-	BD_ON = Color(70, 175, 105, 115),
-	TX_ON = Color(130, 220, 155, 190),
-	BG_OFF = Color(38, 14, 16, 150),
-	BD_OFF = Color(195, 75, 80, 135),
-	TX_OFF = Color(235, 115, 115, 205),
+	BG_ON = Color(6, 16, 10, 225),
+	BD_ON = Color(75, 190, 112, 180),
+	TX_ON = Color(150, 240, 175, 255),
+	BG_OFF = Color(26, 8, 10, 230),
+	BD_OFF = Color(210, 80, 85, 190),
+	TX_OFF = Color(255, 135, 135, 255),
 }
 
-local BADGE_W = 22
-local BADGE_H = 10
+local BADGE_W = 24
+local BADGE_H = 12
 local MAX_ABIL_SLOTS = 9
 local INV_SLOTS = {
 	{ idx = 0, name = "inventory_slot_0" },
@@ -459,7 +459,7 @@ local function scan_hud(unit, now, is_clone, fast_rescan)
 								e.key = "armlet_abuse"
 								local x0 = math.floor(b.x + 1)
 								local y1 = math.floor(b.y + b.h - 1)
-								set_badge_pos(e, x0, y1 - BADGE_H, x0 + 46, y1)
+								set_badge_pos(e, x0, y1 - BADGE_H, x0 + 50, y1)
 							end
 						end
 					end
@@ -524,7 +524,7 @@ function M.on_draw(draw_ctx)
 	if ST.n_badges == 0 then return end
 
 	if ST.font == nil then
-		ST.font = Render.LoadFont("Tahoma", Enum.FontCreate.FONTFLAG_OUTLINE, Enum.FontWeight.BOLD)
+		ST.font = Render.LoadFont("Segoe UI", Enum.FontCreate.FONTFLAG_ANTIALIAS, Enum.FontWeight.BOLD)
 	end
 
 	local is_clone = ST.cached_is_clone
@@ -538,19 +538,19 @@ function M.on_draw(draw_ctx)
 	local txt_ab_off = loc.t("x6_hud_abuse_off")
 	if ST.last_txt_on ~= txt_on or ST.sz_on == nil then
 		ST.last_txt_on = txt_on
-		ST.sz_on = Render.TextSize(ST.font, 8, txt_on)
+		ST.sz_on = Render.TextSize(ST.font, 9, txt_on)
 	end
 	if ST.last_txt_off ~= txt_off or ST.sz_off == nil then
 		ST.last_txt_off = txt_off
-		ST.sz_off = Render.TextSize(ST.font, 8, txt_off)
+		ST.sz_off = Render.TextSize(ST.font, 9, txt_off)
 	end
 	if ST.last_ab_on ~= txt_ab_on or ST.sz_ab_on == nil then
 		ST.last_ab_on = txt_ab_on
-		ST.sz_ab_on = Render.TextSize(ST.font, 7, txt_ab_on)
+		ST.sz_ab_on = Render.TextSize(ST.font, 9, txt_ab_on)
 	end
 	if ST.last_ab_off ~= txt_ab_off or ST.sz_ab_off == nil then
 		ST.last_ab_off = txt_ab_off
-		ST.sz_ab_off = Render.TextSize(ST.font, 7, txt_ab_off)
+		ST.sz_ab_off = Render.TextSize(ST.font, 9, txt_ab_off)
 	end
 	local sz_on = ST.sz_on
 	local sz_off = ST.sz_off
@@ -569,7 +569,7 @@ function M.on_draw(draw_ctx)
 				end
 				Render.FilledRect(p0, p1, C.BG_ON, 2, Enum.DrawFlags.RoundCornersAll)
 				Render.Rect(p0, p1, C.BD_ON, 2, Enum.DrawFlags.RoundCornersAll, 1)
-				Render.Text(ST.font, 7, txt_ab_on, e.tp_on, C.TX_ON)
+				Render.Text(ST.font, 9, txt_ab_on, e.tp_on, C.TX_ON)
 			else
 				if e.tp_off == nil or e.tx_off_x ~= ST.sz_ab_off.x then
 					e.tx_off_x = ST.sz_ab_off.x
@@ -577,7 +577,7 @@ function M.on_draw(draw_ctx)
 				end
 				Render.FilledRect(p0, p1, C.BG_OFF, 2, Enum.DrawFlags.RoundCornersAll)
 				Render.Rect(p0, p1, C.BD_OFF, 2, Enum.DrawFlags.RoundCornersAll, 1)
-				Render.Text(ST.font, 7, txt_ab_off, e.tp_off, C.TX_OFF)
+				Render.Text(ST.font, 9, txt_ab_off, e.tp_off, C.TX_OFF)
 			end
 		else
 			local on
@@ -593,7 +593,7 @@ function M.on_draw(draw_ctx)
 				end
 				Render.FilledRect(p0, p1, C.BG_ON, 2, Enum.DrawFlags.RoundCornersAll)
 				Render.Rect(p0, p1, C.BD_ON, 2, Enum.DrawFlags.RoundCornersAll, 1)
-				Render.Text(ST.font, 8, txt_on, e.tp_on, C.TX_ON)
+				Render.Text(ST.font, 9, txt_on, e.tp_on, C.TX_ON)
 			else
 				if e.tp_off == nil or e.tx_off_x ~= sz_off.x then
 					e.tx_off_x = sz_off.x
@@ -601,7 +601,7 @@ function M.on_draw(draw_ctx)
 				end
 				Render.FilledRect(p0, p1, C.BG_OFF, 2, Enum.DrawFlags.RoundCornersAll)
 				Render.Rect(p0, p1, C.BD_OFF, 2, Enum.DrawFlags.RoundCornersAll, 1)
-				Render.Text(ST.font, 8, txt_off, e.tp_off, C.TX_OFF)
+				Render.Text(ST.font, 9, txt_off, e.tp_off, C.TX_OFF)
 			end
 		end
 	end

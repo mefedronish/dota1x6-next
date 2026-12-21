@@ -1432,7 +1432,7 @@ function M.draw_target(unit, target, hcfg, label, force, y_off)
 	if unit == nil or target == nil or not Entity.IsAlive(unit) or not Entity.IsAlive(target) then return end
 
 	if ST.font == nil then
-		ST.font = Render.LoadFont("MuseoSansEx", Enum.FontCreate.FONTFLAG_ANTIALIAS, 600)
+		ST.font = Render.LoadFont("Segoe UI", Enum.FontCreate.FONTFLAG_ANTIALIAS, 600)
 	end
 
 	local upos = Entity.GetAbsOrigin(unit)

@@ -12,6 +12,7 @@ local M = {
 
 local locks = {}
 local observer = nil
+local cast_pos_hook = nil
 local pre_cast = nil
 local pending_vec = nil
 local pending_casts = {}
@@ -36,6 +37,15 @@ local function notify(unit, kind, ability, target, id)
 	end
 	if observer ~= nil then
 		observer(unit, kind, ability, target, id)
+	end
+end
+
+local function notify_cast_pos(unit, order_type, ability, pos)
+	if cast_pos_hook ~= nil
+		and order_type == Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION
+		and ability ~= nil
+		and pos ~= nil then
+		cast_pos_hook(unit, ability, pos)
 	end
 end
 
@@ -78,6 +88,7 @@ local function exec_pending_cast(pc, t)
 	end
 	M.mark(pc.unit, pc.prio, t, pc.lock_dur, false)
 	notify(pc.unit, pc.order_type, pc.ability, pc.target, pc.id)
+	notify_cast_pos(pc.unit, pc.order_type, pc.ability, pc.pos)
 end
 
 function M.tick(now)
@@ -96,11 +107,16 @@ function M.tick(now)
 		Player.PrepareUnitOrders(pv.player, pv.order_type, pv.target, pv.pos, pv.ability, Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, pv.unit, pv.queue, false, false, true, pv.tag, false)
 		M.mark(pv.unit, pv.prio, t, pv.lock_dur, false)
 		notify(pv.unit, pv.order_type, pv.ability, pv.target, pv.tag)
+		notify_cast_pos(pv.unit, pv.order_type, pv.ability, pv.pos)
 	end
 end
 
 function M.set_observer(fn)
 	observer = type(fn) == "function" and fn or nil
+end
+
+function M.set_cast_pos_hook(fn)
+	cast_pos_hook = type(fn) == "function" and fn or nil
 end
 
 function M.set_pre_cast(fn)
@@ -249,6 +265,7 @@ function M.cast_position(unit, ability, pos, prio, lock_dur, min_gap, queue, id)
 	Ability.CastPosition(ability, pos, queue == true, false, true, id or "x6_next", true)
 	M.mark(unit, prio, ctx.now, lock_dur, false)
 	notify(unit, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION, ability, nil, id)
+	notify_cast_pos(unit, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION, ability, pos)
 	return true
 end
 
@@ -364,6 +381,7 @@ function M.prepare(player, order_type, target, pos, ability, unit, prio, lock_du
 	Player.PrepareUnitOrders(player, order_type, target, pos or Vector(0, 0, 0), ability, Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, unit, queue == true, false, false, true, id or "x6_next", true)
 	M.mark(unit, prio, ctx.now, lock_dur, not is_cast)
 	notify(unit, order_type, ability, target, id)
+	notify_cast_pos(unit, order_type, ability, pos)
 	return true
 end
 

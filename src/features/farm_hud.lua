@@ -93,9 +93,10 @@ local function ensure_init(now)
 		ST.next_theme_t = -10
 	end
 	if ST.font_b == nil then
-		ST.font_b = Render.LoadFont("Tahoma", Enum.FontCreate.FONTFLAG_OUTLINE, Enum.FontWeight.BOLD)
-		ST.font_r = Render.LoadFont("Tahoma", Enum.FontCreate.FONTFLAG_OUTLINE, Enum.FontWeight.NORMAL)
-		ST.font_s = Render.LoadFont("Tahoma", Enum.FontCreate.FONTFLAG_OUTLINE, Enum.FontWeight.BOLD)
+		local ff = Enum.FontCreate.FONTFLAG_ANTIALIAS | Enum.FontCreate.FONTFLAG_DROPSHADOW
+		ST.font_b = Render.LoadFont("Segoe UI", ff, Enum.FontWeight.BOLD)
+		ST.font_r = Render.LoadFont("Segoe UI", ff, Enum.FontWeight.NORMAL)
+		ST.font_s = Render.LoadFont("Segoe UI", ff, Enum.FontWeight.BOLD)
 	end
 	refresh_theme(now)
 end
@@ -156,12 +157,12 @@ local function draw_shell(x0, y0, w, h, hero_name, title, pill_txt, pill_bg, pil
 	Render.Text(ST.font_b, 11, title, Vec2(tx, y0 + 5), TH.t1)
 
 	if pill_txt ~= nil then
-		local ps = Render.TextSize(ST.font_s, 9, pill_txt)
+		local ps = Render.TextSize(ST.font_s, 10, pill_txt)
 		local pw = ps.x + 8
 		local px0 = x1 - K.PAD - pw
-		local py0 = y0 + 4
-		Render.FilledRect(Vec2(px0, py0), Vec2(px0 + pw, py0 + 14), pill_bg, 3, K.ROUND_ALL)
-		Render.Text(ST.font_s, 9, pill_txt, Vec2(px0 + 4, py0 + 2), pill_tx)
+		local py0 = y0 + 3
+		Render.FilledRect(Vec2(px0, py0), Vec2(px0 + pw, py0 + 15), pill_bg, 3, K.ROUND_ALL)
+		Render.Text(ST.font_s, 10, pill_txt, Vec2(px0 + 4, py0 + 1), pill_tx)
 	end
 end
 
@@ -287,8 +288,8 @@ local function draw_aw(c)
 				if cd > 0.05 then
 					Render.FilledRect(Vec2(sx, iy), Vec2(sx + K.SLOT_W, iy + K.SLOT_H), TH.cd_dim, 2, K.ROUND_ALL)
 					local cds = cd >= 10 and string.format("%d", math.ceil(cd)) or string.format("%.1f", cd)
-					local csz = Render.TextSize(ST.font_s, 9, cds)
-					Render.Text(ST.font_s, 9, cds, Vec2(sx + (K.SLOT_W - csz.x) * 0.5, iy + (K.SLOT_H - csz.y) * 0.5), TH.t1)
+					local csz = Render.TextSize(ST.font_s, 10, cds)
+					Render.Text(ST.font_s, 10, cds, Vec2(math.floor(sx + (K.SLOT_W - csz.x) * 0.5), math.floor(iy + (K.SLOT_H - csz.y) * 0.5)), TH.t1)
 				elseif not Ability.IsCastable(it, mana) then
 					Render.FilledRect(Vec2(sx, iy), Vec2(sx + K.SLOT_W, iy + K.SLOT_H), TH.mana_dim, 2, K.ROUND_ALL)
 				end
@@ -355,8 +356,8 @@ local function draw_summons(hero_name, sum_key, title_key, farm_on)
 
 	if count > 0 then
 		local mode_txt = (s ~= nil and s.mode == 1) and loc.t("x6_fh_mode_split") or loc.t("x6_fh_mode_pack")
-		local msz = Render.TextSize(ST.font_s, 9, mode_txt)
-		Render.Text(ST.font_s, 9, mode_txt, Vec2(x1 - K.PAD - msz.x, ry + 1), TH.t3)
+		local msz = Render.TextSize(ST.font_s, 10, mode_txt)
+		Render.Text(ST.font_s, 10, mode_txt, Vec2(math.floor(x1 - K.PAD - msz.x), ry), TH.t3)
 
 		local bw = w - K.PAD * 2
 		local bx = x0 + K.PAD

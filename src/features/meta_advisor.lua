@@ -120,8 +120,8 @@ local F = {}
 function F.ensure_fonts()
 	if ST.fonts_ok then return end
 	ST.fonts_ok = true
-	ST.f_bold = Render.LoadFont("MuseoSansEx", Enum.FontCreate.FONTFLAG_ANTIALIAS, Enum.FontWeight.BOLD)
-	ST.f_reg = Render.LoadFont("MuseoSansEx", Enum.FontCreate.FONTFLAG_ANTIALIAS, Enum.FontWeight.NORMAL)
+	ST.f_bold = Render.LoadFont("Segoe UI", Enum.FontCreate.FONTFLAG_ANTIALIAS, Enum.FontWeight.BOLD)
+	ST.f_reg = Render.LoadFont("Segoe UI", Enum.FontCreate.FONTFLAG_ANTIALIAS, Enum.FontWeight.NORMAL)
 	ST.f_fa = Render.LoadFont("FontAwesomeEx", Enum.FontCreate.FONTFLAG_ANTIALIAS, 400)
 end
 
@@ -1093,7 +1093,7 @@ function F.draw_pick_mode(x, y, w, s)
 				if hic > 0 then
 					Render.Image(hic, Vec2(hx, cur_y + math.floor((srow_h - 2 - sic_sz) * 0.5)), Vec2(sic_sz, sic_sz), C.WHITE, 2, Enum.DrawFlags.RoundCornersAll, UV0, UV1, 0)
 				end
-				Render.Text(ST.f_bold, math.floor(9 * s), tostring(th.lvl), Vec2(hx + sic_sz + 2, ty + 1), C.MUTED)
+				Render.Text(ST.f_bold, math.floor(10 * s), tostring(th.lvl), Vec2(hx + sic_sz + 2, ty), C.MUTED)
 				hx = hx + sic_sz + math.floor(22 * s)
 			end
 			if sr.leg_tag ~= nil then
@@ -1101,8 +1101,8 @@ function F.draw_pick_mode(x, y, w, s)
 				Render.Text(ST.f_bold, fs10, sr.leg_tag, Vec2(x + w - pad - lsz.x - 4, ty), C.GOLD)
 			elseif sr.games > 0 then
 				local gtxt = tostring(sr.games) .. loc.t("x6_ma_scout_games")
-				local gsz = F.text_size(ST.f_reg, math.floor(9 * s), gtxt)
-				Render.Text(ST.f_reg, math.floor(9 * s), gtxt, Vec2(x + w - pad - gsz.x - 4, ty + 1), C.MUTED)
+				local gsz = F.text_size(ST.f_reg, math.floor(10 * s), gtxt)
+				Render.Text(ST.f_reg, math.floor(10 * s), gtxt, Vec2(x + w - pad - gsz.x - 4, ty), C.MUTED)
 			end
 			cur_y = cur_y + srow_h
 		end

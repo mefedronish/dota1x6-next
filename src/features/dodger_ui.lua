@@ -1,6 +1,7 @@
 local cfg = use("core.cfg")
 local loc = use("core.loc")
 local store = use("core.store")
+local item_icons = use("core.item_icons")
 local theme = use("ui.theme")
 local ddb = use("features.dodger_db")
 
@@ -128,8 +129,8 @@ local F = {}
 function F.ensure_fonts()
 	if ST.fonts_ok then return end
 	ST.fonts_ok = true
-	ST.f_bold = Render.LoadFont("MuseoSansEx", Enum.FontCreate.FONTFLAG_ANTIALIAS, Enum.FontWeight.BOLD)
-	ST.f_reg = Render.LoadFont("MuseoSansEx", Enum.FontCreate.FONTFLAG_ANTIALIAS, Enum.FontWeight.NORMAL)
+	ST.f_bold = Render.LoadFont("Segoe UI", Enum.FontCreate.FONTFLAG_ANTIALIAS, Enum.FontWeight.BOLD)
+	ST.f_reg = Render.LoadFont("Segoe UI", Enum.FontCreate.FONTFLAG_ANTIALIAS, Enum.FontWeight.NORMAL)
 	ST.f_fa = Render.LoadFont("FontAwesomeEx", Enum.FontCreate.FONTFLAG_ANTIALIAS, 400)
 end
 
@@ -147,26 +148,37 @@ end
 function F.hero_icon(unit)
 	if type(unit) ~= "string" or unit == "" then return 0 end
 	local cached = ST.hero_icons[unit]
-	if cached ~= nil then return cached end
+	if cached ~= nil and (cached > 0 or Engine.IsInGame()) then return cached end
 	local h = F.load_valid_image("panorama/images/heroes/icons/" .. unit .. "_png.vtex_c")
-	ST.hero_icons[unit] = h
+	if h > 0 or Engine.IsInGame() then
+		ST.hero_icons[unit] = h
+	end
 	return h
 end
 
 function F.spell_icon(sp)
 	local key = sp.id
 	local cached = ST.spell_icons[key]
-	if cached ~= nil then return cached end
+	if cached ~= nil and (cached > 0 or Engine.IsInGame()) then return cached end
 	local in_game = Engine.IsInGame()
 	local h = 0
 	if sp.cicon ~= nil then
 		h = F.load_valid_image(sp.cicon)
 	end
 	if h == 0 then
-		local folder = sp.is_item and "items" or "spellicons"
-		h = F.load_valid_image("panorama/images/" .. folder .. "/" .. sp.icon .. "_png.vtex_c")
+		if sp.is_item then
+			h = item_icons.get(sp.icon, sp.tex)
+		else
+			h = F.load_valid_image("panorama/images/spellicons/" .. sp.icon .. "_png.vtex_c")
+			if h == 0 then
+				local def_name = Ability.GetDefaultName(sp.icon)
+				if type(def_name) == "string" and def_name ~= "" and def_name ~= sp.icon then
+					h = F.load_valid_image("panorama/images/spellicons/" .. def_name .. "_png.vtex_c")
+				end
+			end
+		end
 	end
-	if in_game or sp.cicon == nil then
+	if in_game or h > 0 then
 		ST.spell_icons[key] = h
 	end
 	return h
@@ -174,9 +186,11 @@ end
 
 function F.cat_icon(opt, icon_name)
 	local cached = ST.cat_icons[opt]
-	if cached ~= nil then return cached end
-	local h = F.load_valid_image("panorama/images/items/" .. icon_name .. "_png.vtex_c")
-	ST.cat_icons[opt] = h
+	if cached ~= nil and (cached > 0 or Engine.IsInGame()) then return cached end
+	local h = item_icons.get(icon_name)
+	if h > 0 or Engine.IsInGame() then
+		ST.cat_icons[opt] = h
+	end
 	return h
 end
 
@@ -641,18 +655,18 @@ function M.on_frame(ctx)
 
 			local kkey = K.KIND_KEYS[sp.kind]
 			local ktxt = kkey and loc.t(kkey) or "Spell"
-			local ksz = Render.TextSize(ST.f_bold, 9, ktxt)
+			local ksz = Render.TextSize(ST.f_bold, 10, ktxt)
 			local kw = ksz.x + 10
 			Render.FilledRect(Vec2(bx_tag, sy + 10), Vec2(bx_tag + kw, sy + 26), C.BADGE_BG, 4, ROUND_ALL)
-			Render.Text(ST.f_bold, 9, ktxt, Vec2(bx_tag + 5, sy + 12), tc.t2)
+			Render.Text(ST.f_bold, 10, ktxt, Vec2(bx_tag + 5, sy + 11), tc.t2)
 			bx_tag = bx_tag + kw + 5
 
 			if sp.is_leg then
-				local lsz = Render.TextSize(ST.f_bold, 9, leg_lbl)
+				local lsz = Render.TextSize(ST.f_bold, 10, leg_lbl)
 				local lw_b = lsz.x + 10
 				Render.FilledRect(Vec2(bx_tag, sy + 10), Vec2(bx_tag + lw_b, sy + 26), C.LEG_BG, 4, ROUND_ALL)
 				Render.Rect(Vec2(bx_tag, sy + 10), Vec2(bx_tag + lw_b, sy + 26), C.LEG_BD, 4, ROUND_ALL, 1)
-				Render.Text(ST.f_bold, 9, leg_lbl, Vec2(bx_tag + 5, sy + 12), tc.gold)
+				Render.Text(ST.f_bold, 10, leg_lbl, Vec2(bx_tag + 5, sy + 11), tc.gold)
 				if mx >= bx_tag and mx <= (bx_tag + lw_b) and my >= math.max(list_y, sy + 10) and my <= math.min(list_y + list_h, sy + 26) then
 					F.set_tip(leg_lbl, loc.t("x6_dg_tip_leg"), nil)
 				end
@@ -660,11 +674,11 @@ function M.on_frame(ctx)
 			end
 
 			if not sp.bkb then
-				local psz = Render.TextSize(ST.f_bold, 9, pierce_lbl)
+				local psz = Render.TextSize(ST.f_bold, 10, pierce_lbl)
 				local pw = psz.x + 10
 				Render.FilledRect(Vec2(bx_tag, sy + 10), Vec2(bx_tag + pw, sy + 26), C.PIERCE_BG, 4, ROUND_ALL)
 				Render.Rect(Vec2(bx_tag, sy + 10), Vec2(bx_tag + pw, sy + 26), C.PIERCE_BD, 4, ROUND_ALL, 1)
-				Render.Text(ST.f_bold, 9, pierce_lbl, Vec2(bx_tag + 5, sy + 12), tc.danger)
+				Render.Text(ST.f_bold, 10, pierce_lbl, Vec2(bx_tag + 5, sy + 11), tc.danger)
 				if mx >= bx_tag and mx <= (bx_tag + pw) and my >= math.max(list_y, sy + 10) and my <= math.min(list_y + list_h, sy + 26) then
 					F.set_tip(pierce_lbl, loc.t("x6_dg_tip_pierce"), nil)
 				end
