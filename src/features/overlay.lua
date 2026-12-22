@@ -1,5 +1,6 @@
 local cfg = use("core.cfg")
 local loc = use("core.loc")
+local log = use("core.log")
 local net = use("core.net")
 local store = use("core.store")
 local theme = use("ui.theme")
@@ -9,7 +10,6 @@ local M = {}
 local ITEM_SLOTS = { 0, 1, 2, 3, 4, 5, 16 }
 local MAX_ABILITIES = 7
 local MAX_ITEMS = #ITEM_SLOTS
-local ITEM_PREFIX = "it" .. "em_"
 
 local SKIP_ABILITIES = {
 	[""] = true,
@@ -32,9 +32,11 @@ local SKIP_ABILITIES = {
 	donate_pet_ability = true,
 }
 
-local CUSTOM_ABILITY_PNG = {}
-
 local ABILITY_ICON_MAP = {
+	monkey_king_primal_spring_early_custom = "monkey_king_primal_spring",
+	marci_summon_custom_wisp_tether = "wisp_tether",
+	void_spirit_dissimilate_custom_cancel = "void_spirit_dissimilate",
+	skeleton_king_vampiric_aura_custom = "skeleton_king_bone_guard",
 	ember_spirit_fire_remnant_burst = "ember_spirit_fire_remnant",
 	alchemist_acid_spray_mixing = "alchemist_acid_spray",
 	alchemist_enrage_potion = "alchemist_chemical_rage",
@@ -162,7 +164,6 @@ local font_fa = nil
 
 local hero_icons = {}
 local ability_icons = {}
-local item_icons = {}
 
 local enemy_pool = {}
 local enemy_count = 0
@@ -171,6 +172,7 @@ local next_hero_scan = 0
 local team_map = {}
 local glyph_rows = {}
 local glyph_count = 0
+local last_glyph_mode = nil
 local glyph_duration = 5
 local glyph_base_cd = 360
 local next_glyph_scan = 0
@@ -193,8 +195,9 @@ local fow_intel = {
 }
 
 local enemy_inv_sig = {}
-local enemy_ab_cache = {}
 local enemy_ps_track = {}
+local logged_inventory = false
+local last_options = -1
 
 local C_BLUE_ORB = Color(85, 175, 255, 255)
 local C_PURPLE_ORB = Color(195, 115, 255, 255)
@@ -232,22 +235,6 @@ local function get_ability_icon(ab_name)
 	local cached = ability_icons[ab_name]
 	if cached ~= nil then return cached end
 
-	local png = CUSTOM_ABILITY_PNG[ab_name]
-	if png ~= nil then
-		local hp = load_valid_image("panorama/images/spellicons/" .. png .. "_png.vtex_c")
-		if hp > 0 then
-			ability_icons[ab_name] = hp
-			return hp
-		end
-	end
-
-	local direct = ABILITY_ICON_MAP[ab_name]
-	if direct ~= nil then
-		local hd = load_valid_image("panorama/images/spellicons/" .. direct .. "_png.vtex_c")
-		ability_icons[ab_name] = hd
-		return hd
-	end
-
 	local base = ab_name
 	base = base:gsub("^custom_", "")
 	base = base:gsub("_custom_legendary$", "")
@@ -255,12 +242,12 @@ local function get_ability_icon(ab_name)
 	base = base:gsub("_recast$", "")
 	base = base:gsub("_legendary$", "")
 	base = base:gsub("_burst$", "")
-	base = base:gsub("_blink$", "")
 	base = base:gsub("_stop$", "")
 	base = base:gsub("_custom%d*$", "")
 
-	local mapped = ABILITY_ICON_MAP[base]
+	local mapped = ABILITY_ICON_MAP[ab_name] or ABILITY_ICON_MAP[base]
 	local def_name = mapped or Ability.GetDefaultName(base)
+	if def_name and (def_name:match("^custom_") or def_name:find("_custom", 1, true)) then def_name = base end
 	local icon_name = (type(def_name) == "string" and def_name ~= "") and def_name or base
 	local h = load_valid_image("panorama/images/spellicons/" .. icon_name .. "_png.vtex_c")
 	if h == 0 and icon_name ~= base then
@@ -270,12 +257,8 @@ local function get_ability_icon(ab_name)
 	return h
 end
 
-local function get_item_icon(it_name)
-	return item_icons.get(it_name)
-end
-
 local function should_skip_ability(ab, name)
-	if SKIP_ABILITIES[name] then return true end
+	if not name or SKIP_ABILITIES[name] then return true end
 	if name:sub(1, 5) == "plus_" then return true end
 	if name:sub(1, 9) == "seasonal_" then return true end
 	if name:sub(1, 14) == "special_bonus_" then return true end
@@ -318,7 +301,6 @@ local function get_enemy_slot(idx)
 			no_mana = false,
 			charges = 0,
 			is_ult = false,
-			is_passive = false,
 			cd_txt = "",
 			ch_txt = "",
 		}
@@ -339,6 +321,119 @@ local function get_enemy_slot(idx)
 	return slot
 end
 
+local function cooldown(ab, charges)
+	local cd = Ability.GetCooldown(ab) or 0
+	local length = Ability.GetCooldownLength(ab) or 0
+	if cd <= 0.05 and charges == 0 then
+		local restore = Ability.ChargeRestoreTimeRemaining(ab) or 0
+		if restore > 0.05 then return restore, math.max(restore, length) end
+	end
+	if cd <= 0.05 and length > 0 and (not charges or charges == 0) and not Ability.IsReady(ab) then
+		local elapsed = Ability.SecondsSinceLastUse(ab)
+		if elapsed and elapsed >= 0 then cd = math.max(0, length - elapsed) end
+	end
+	return cd, length
+end
+
+local function fmt_cd(cd)
+	if cd <= 0.05 then return "" end
+	return cd >= 10 and tostring(math.ceil(cd)) or string.format("%.1f", cd)
+end
+
+local function set_status(dst, ab, mana, charges, cd, length)
+	dst.cd, dst.cd_len = cd, length
+	dst.no_mana = (Ability.GetManaCost(ab) or 0) > mana
+	dst.charges = charges
+	dst.cd_txt = fmt_cd(cd)
+	dst.ch_txt = charges > 0 and tostring(charges) or ""
+end
+
+local function scan_abilities(slot, h, mana)
+	local count = 0
+	for idx = 0, 23 do
+		local ab = NPC.GetAbilityByIndex(h, idx)
+		local name = ab and Ability.GetName(ab)
+		if name and not should_skip_ability(ab, name) then
+			local lvl = Ability.GetLevel(ab) or 0
+			local beh = Ability.GetBehavior(ab, false) or 0
+			local locked = (beh & Enum.AbilityBehavior.DOTA_ABILITY_BEHAVIOR_NOT_LEARNABLE) ~= 0
+			local innate = Ability.IsInnate(ab) or Ability.IsInnatePassive(ab)
+			local charges, cd, length = 0, 0, 0
+			if lvl > 0 then
+				charges = Ability.GetCurrentCharges(ab) or 0
+				cd, length = cooldown(ab, charges)
+			end
+			local visible = lvl == 0 and not locked and not innate
+			if lvl > 0 then
+				visible = cd > 0 or length > 0 or not (innate or (locked and Ability.IsPassive(ab, false)))
+			end
+			if visible then
+				local icon = get_ability_icon(name)
+				if icon > 0 or not locked or cd > 0.05 then
+					count = count + 1
+					local dst = slot.abilities[count]
+					dst.icon, dst.lvl = icon, lvl
+					dst.max_lvl = Ability.GetMaxLevel(ab) or 4
+					dst.is_ult = Ability.IsUltimate(ab)
+					if lvl > 0 then
+						set_status(dst, ab, mana, charges, cd, length)
+					else
+						dst.cd, dst.cd_len, dst.charges = 0, 0, 0
+						dst.no_mana, dst.cd_txt, dst.ch_txt = false, "", ""
+					end
+					if count >= MAX_ABILITIES then break end
+				end
+			end
+		end
+	end
+	return count
+end
+
+local function scan_items(slot, h, mana, show, now)
+	local count, sig = 0, 0
+	for i = 1, #ITEM_SLOTS do
+		local idx = ITEM_SLOTS[i]
+		local it = NPC.GetItemByIndex(h, idx)
+		sig = sig * 131 + (it and Entity.GetIndex(it) or 0)
+		if show and it and not Item.IsRecipe(it) then
+			local name = Ability.GetName(it)
+			if name and name ~= "" then
+				count = count + 1
+				local dst = slot.items[count]
+				dst.icon = item_icons.get(name)
+				dst.is_neutral = idx == 16
+				local has_ch = Item.RequiresCharges(it) or Item.IsStackable(it)
+				local charges = has_ch and (Item.GetCurrentCharges(it) or 0) or 0
+				set_status(dst, it, mana, charges, cooldown(it))
+			end
+		end
+	end
+	if show and sig == 0 then
+		local index = Entity.GetIndex(h)
+		net.request_inventory(index)
+		local age = net.synced_at and now - net.synced_at or -1
+		local rows = net.data.inventory[tostring(index)]
+		if rows and age >= 0 and age <= (cfg.v.core.net_interval or 0.5) + 0.2 then
+			for i = 1, math.min(#rows, MAX_ITEMS) do
+				local row = rows[i]
+				count = count + 1
+				local dst = slot.items[count]
+				dst.icon = item_icons.get(row.name)
+				dst.is_neutral = row.slot == 16
+				dst.no_mana, dst.charges, dst.ch_txt = false, 0, ""
+				dst.cd = math.max(0, (tonumber(row.cd) or 0) - age)
+				dst.cd_txt = fmt_cd(dst.cd)
+			end
+		end
+	end
+	slot.it_count = count
+	if show and cfg.v.core.debug and count > 0 and not logged_inventory then
+		logged_inventory = true
+		log.info("overlay inventory", { hero = NPC.GetUnitName(h), items = count, icon = slot.items[1].icon > 0, via = sig == 0 and "panorama" or "native" })
+	end
+	return sig
+end
+
 local function update_enemies(ctx, ov)
 	local show_ab = ov.abilities
 	local show_it = ov.items
@@ -354,7 +449,7 @@ local function update_enemies(ctx, ov)
 	local count = 0
 	for i = 1, #enemies do
 		local h = enemies[i]
-		if h ~= nil and Entity.IsAlive(h) and not Entity.IsDormant(h) then
+		if NPC.IsVisible(h) then
 			count = count + 1
 			local slot = get_enemy_slot(count)
 			slot.hero = h
@@ -370,14 +465,14 @@ local function update_enemies(ctx, ov)
 			else
 				slot.orb_blue, slot.orb_max_b, slot.orb_purple, slot.orb_max_p = 0, 0, 0, 0
 			end
-			slot.cast_range = ov.stats_cdr and math.max(0, math.floor((NPC.GetCastRangeBonus(h) or 0) + 0.5)) or 0
+			local mana = NPC.GetMana(h) or 0
+			slot.ab_count = show_ab and scan_abilities(slot, h, mana) or 0
+			slot.it_count = 0
+			local sig = (show_it or ov.stats_cdr) and scan_items(slot, h, mana, show_it, ctx.now) or 0
+			local live_cr = ov.stats_cdr and math.max(0, math.floor((NPC.GetCastRangeBonus(h) or 0) + 0.5)) or 0
+			slot.cast_range = live_cr
 			if ov.stats_cdr then
 				local hidx = Entity.GetIndex(h)
-				local sig = 0
-				for s = 1, #ITEM_SLOTS do
-					local it = NPC.GetItemByIndex(h, ITEM_SLOTS[s])
-					sig = sig * 131 + (it ~= nil and Entity.GetIndex(it) or 0)
-				end
 				local inv = enemy_inv_sig[hidx]
 				if inv == nil then
 					inv = { sig = sig, changed_t = 0 }
@@ -389,16 +484,21 @@ local function update_enemies(ctx, ov)
 
 				local pst = (pid >= 0 and type(ps_tbl) == "table") and ps_tbl[pkey] or nil
 				local ps_cdr = 0
+				local ps_cr = nil
 				local ps_t = 0
 				if type(pst) == "table" then
 					local cdr_v = tonumber(pst.cdr) or 1
 					ps_cdr = math.max(0, math.floor((1 - cdr_v) * 100 + 0.5))
+					if pst.cast_range ~= nil then
+						ps_cr = math.max(0, math.floor((tonumber(pst.cast_range) or 0) + 0.5))
+					end
 					local tr = enemy_ps_track[pkey]
 					if tr == nil then
-						tr = { cdr = ps_cdr, updated_t = ctx.now }
+						tr = { cdr = ps_cdr, cr = ps_cr or 0, updated_t = ctx.now }
 						enemy_ps_track[pkey] = tr
-					elseif tr.cdr ~= ps_cdr then
+					elseif tr.cdr ~= ps_cdr or tr.cr ~= (ps_cr or 0) then
 						tr.cdr = ps_cdr
+						tr.cr = ps_cr or 0
 						tr.updated_t = ctx.now
 					end
 					ps_t = tr.updated_t
@@ -407,13 +507,18 @@ local function update_enemies(ctx, ov)
 				local hi = math.max(0, math.min(95, NPC.GetModifierPropertyHighest(h, Enum.ModifierFunction.MODIFIER_PROPERTY_COOLDOWN_PERCENTAGE) or 0))
 				local st = math.max(0, math.min(95, NPC.GetModifierProperty(h, Enum.ModifierFunction.MODIFIER_PROPERTY_COOLDOWN_PERCENTAGE_STACKING) or 0))
 				local live_cdr = math.floor((1 - (1 - hi / 100) * (1 - st / 100)) * 100 + 0.5)
+				local ps_fresh = (inv.changed_t == 0 or ps_t >= inv.changed_t or (ctx.now - inv.changed_t) >= 4.5)
 
-				if live_cdr > 0 then
-					slot.cdr_pct = live_cdr
-				elseif inv.changed_t == 0 or ps_t >= inv.changed_t or (ctx.now - inv.changed_t) >= 4.5 then
-					slot.cdr_pct = ps_cdr
+				if type(pst) == "table" then
+					slot.cdr_pct = ps_fresh and ps_cdr or math.max(ps_cdr, live_cdr)
 				else
-					slot.cdr_pct = 0
+					slot.cdr_pct = live_cdr
+				end
+
+				if ps_cr ~= nil then
+					slot.cast_range = ps_fresh and ps_cr or math.max(ps_cr, live_cr)
+				else
+					slot.cast_range = live_cr
 				end
 			else
 				slot.cdr_pct = 0
@@ -434,13 +539,13 @@ local function update_enemies(ctx, ov)
 				end
 			end
 			if ov.stats_cdr then
-				if slot.cdr_pct >= 5 then
+				if slot.cdr_pct > 0 then
 					mn = mn + 1
 					local mp = slot.meta_parts[mn]
 					mp.txt = string.format("CDR %d%%", slot.cdr_pct)
 					mp.col = C_CDR_TXT
 				end
-				if slot.cast_range >= 75 then
+				if slot.cast_range > 0 then
 					mn = mn + 1
 					local mp = slot.meta_parts[mn]
 					mp.txt = string.format("+%dCR", slot.cast_range)
@@ -448,122 +553,6 @@ local function update_enemies(ctx, ov)
 				end
 			end
 			slot.meta_count = mn
-			local mana = NPC.GetMana(h) or 0
-
-			local abc = 0
-			if show_ab then
-				local hidx = Entity.GetIndex(h)
-				local ce = enemy_ab_cache[hidx]
-				if ce == nil then
-					ce = { next_t = 0, count = 0, list = {} }
-					enemy_ab_cache[hidx] = ce
-				end
-				if ctx.now >= ce.next_t then
-					ce.next_t = ctx.now + 1.0
-					local ln = 0
-					local list = ce.list
-					for idx = 0, 23 do
-						local ab = NPC.GetAbilityByIndex(h, idx)
-						if ab ~= nil then
-							local name = Ability.GetName(ab)
-							if not should_skip_ability(ab, name) then
-								local cd0 = Ability.GetCooldown(ab)
-								local cd_len0 = Ability.GetCooldownLength(ab)
-								local beh = Ability.GetBehavior(ab, false) or 0
-								local is_passive = Ability.IsPassive(ab)
-								local is_not_learnable = (beh & Enum.AbilityBehavior.DOTA_ABILITY_BEHAVIOR_NOT_LEARNABLE) ~= 0
-								local skip = false
-								if (Ability.IsInnate(ab) or Ability.IsInnatePassive(ab)) and cd0 <= 0 and cd_len0 <= 0 then
-									skip = true
-								elseif is_passive and is_not_learnable and cd0 <= 0 and cd_len0 <= 0 then
-									skip = true
-								end
-								if not skip then
-									local icon = get_ability_icon(name)
-									if icon > 0 or not is_not_learnable or cd0 > 0.05 then
-										local max_lvl = Ability.GetMaxLevel(ab)
-										ln = ln + 1
-										local rc = list[ln]
-										if rc == nil then
-											rc = {}
-											list[ln] = rc
-										end
-										rc.ab = ab
-										rc.icon = icon
-										rc.max_lvl = (max_lvl ~= nil and max_lvl > 0) and max_lvl or 4
-										rc.is_ult = Ability.IsUltimate(ab)
-										rc.is_passive = is_passive
-										if ln >= MAX_ABILITIES then break end
-									end
-								end
-							end
-						end
-					end
-					for j = ln + 1, #list do list[j] = nil end
-					ce.count = ln
-				end
-				for ci = 1, ce.count do
-					local rc = ce.list[ci]
-					local ab = rc.ab
-					if ab ~= nil and Entity.IsAbility(ab) then
-						local lvl = Ability.GetLevel(ab)
-						local cd = Ability.GetCooldown(ab)
-						local cd_len = Ability.GetCooldownLength(ab)
-						local charges = Ability.GetCurrentCharges(ab) or 0
-						if lvl > 0 and cd <= 0.05 and charges == 0 then
-							local ch_cd = Ability.ChargeRestoreTimeRemaining(ab) or 0
-							if ch_cd > 0.05 then
-								cd = ch_cd
-								if cd_len < ch_cd then cd_len = ch_cd end
-							end
-						end
-						abc = abc + 1
-						local dst = slot.abilities[abc]
-						local mc = Ability.GetManaCost(ab) or 0
-						dst.icon = rc.icon
-						dst.lvl = lvl
-						dst.max_lvl = rc.max_lvl
-						dst.cd = cd
-						dst.cd_len = cd_len
-						dst.no_mana = (lvl > 0 and mc > 0 and mana < mc)
-						dst.charges = charges
-						dst.is_ult = rc.is_ult
-						dst.is_passive = rc.is_passive
-						dst.cd_txt = (cd > 0.05) and (cd >= 10 and tostring(math.ceil(cd)) or string.format("%.1f", cd)) or ""
-						dst.ch_txt = (charges > 0) and tostring(charges) or ""
-						if abc >= MAX_ABILITIES then break end
-					end
-				end
-			end
-			slot.ab_count = abc
-
-			local itc = 0
-			if show_it then
-				for s = 1, #ITEM_SLOTS do
-					local item_idx = ITEM_SLOTS[s]
-					local it = NPC.GetItemByIndex(h, item_idx)
-					if it ~= nil and not Item.IsRecipe(it) then
-						local cd = Ability.GetCooldown(it)
-						local cd_len = Ability.GetCooldownLength(it)
-						if not (Ability.IsPassive(it) and cd <= 0 and cd_len <= 0) then
-							itc = itc + 1
-							local dst = slot.items[itc]
-							local mc = Ability.GetManaCost(it) or 0
-							local has_ch = Item.RequiresCharges(it) or Item.IsStackable(it)
-							local charges = has_ch and (Item.GetCurrentCharges(it) or 0) or 0
-							dst.icon = get_item_icon(Ability.GetName(it))
-							dst.cd = cd
-							dst.cd_len = cd_len
-							dst.no_mana = (mc > 0 and mana < mc)
-							dst.charges = charges
-							dst.is_neutral = (item_idx == 16)
-							dst.cd_txt = (cd > 0.05) and (cd >= 10 and tostring(math.ceil(cd)) or string.format("%.1f", cd)) or ""
-							dst.ch_txt = (charges > 0) and tostring(charges) or ""
-						end
-					end
-				end
-			end
-			slot.it_count = itc
 		end
 	end
 	enemy_count = count
@@ -589,6 +578,20 @@ end
 
 local function sort_glyph_rows(a, b)
 	return a.team < b.team
+end
+
+local function set_glyph_row(index, team, data, entry)
+	local row = glyph_rows[index]
+	if not row then
+		row = {}
+		glyph_rows[index] = row
+	end
+	row.team = team
+	row.ready = data and tonumber(data.ready) or nil
+	row.cd = data and tonumber(data.cd) or glyph_base_cd
+	local heroes = entry and entry.heroes
+	row.icon1 = heroes and heroes[1] and get_hero_icon(heroes[1]) or 0
+	row.icon2 = heroes and heroes[2] and get_hero_icon(heroes[2]) or 0
 end
 
 local function update_glyph(ctx)
@@ -652,44 +655,29 @@ local function update_glyph(ctx)
 	end
 
 	local cnt = 0
+	local mine, has_enemy
 	for k, v in pairs(gdata) do
 		local team = tonumber(k)
-		if team ~= nil and team ~= ctx.me_team and type(v) == "table" then
-			local entry = team_map[team]
-			if entry == nil or not entry.eliminated then
-				cnt = cnt + 1
-				local row = glyph_rows[cnt]
-				if row == nil then
-					row = {}
-					glyph_rows[cnt] = row
+		if team and team >= 2 and type(v) == "table" then
+			if team == ctx.me_team then
+				mine = v
+			else
+				has_enemy = true
+				local entry = team_map[team]
+				if not entry or not entry.eliminated then
+					cnt = cnt + 1
+					set_glyph_row(cnt, team, v, entry)
 				end
-				row.team = team
-				row.ready = tonumber(v.ready) or 0
-				row.cd = tonumber(v.cd) or glyph_base_cd
-				local hlist = entry and entry.heroes or nil
-				row.icon1 = (hlist and hlist[1]) and get_hero_icon(hlist[1]) or 0
-				row.icon2 = (hlist and hlist[2]) and get_hero_icon(hlist[2]) or 0
 			end
 		end
 	end
 
-	if cnt == 0 and cfg.v.core.debug and ctx.me_team >= 0 then
-		local mine = gdata[tostring(ctx.me_team)]
-		if type(mine) == "table" then
-			local entry = team_map[ctx.me_team]
-			cnt = 1
-			local row = glyph_rows[1]
-			if row == nil then
-				row = {}
-				glyph_rows[1] = row
-			end
-			row.team = ctx.me_team
-			row.ready = tonumber(mine.ready) or 0
-			row.cd = tonumber(mine.cd) or glyph_base_cd
-			local hlist = entry and entry.heroes or nil
-			row.icon1 = (hlist and hlist[1]) and get_hero_icon(hlist[1]) or 0
-			row.icon2 = (hlist and hlist[2]) and get_hero_icon(hlist[2]) or 0
-		end
+	-- Solo sessions publish only our team. Before game start only glyph.info exists.
+	if not has_enemy and ctx.me_team >= 2 and (mine or type(gdata.info) == "table") then
+		local own = ensure_team_entry(ctx.me_team)
+		add_team_hero(own, ctx.me_name)
+		cnt = 1
+		set_glyph_row(cnt, ctx.me_team, mine, own)
 	end
 
 	for i = cnt + 1, #glyph_rows do
@@ -765,6 +753,8 @@ end
 function M.on_update(ctx)
 	local ov = cfg.v.overlay
 	if not ov.enabled or not ctx.in_game then
+		last_options = -1
+		drag.active = false
 		enemy_count = 0
 		glyph_count = 0
 		fow_intel.count = 0
@@ -772,12 +762,23 @@ function M.on_update(ctx)
 	end
 
 	local now = ctx.now
+	local options = (ov.abilities and 1 or 0) + (ov.items and 2 or 0)
+		+ (ov.orb_progress and 4 or 0) + (ov.stats_cdr and 8 or 0) + (ov.glyph and 16 or 0)
+	if options ~= last_options then
+		last_options = options
+		next_hero_scan, next_glyph_scan = now, now
+	end
+	if ctx.me == nil then
+		enemy_count, glyph_count, fow_intel.count = 0, 0, 0
+		return
+	end
 	if now >= next_hero_scan then
 		next_hero_scan = now + 0.15
 		update_enemies(ctx, ov)
 	end
 
 	if not ov.glyph then
+		drag.active = false
 		glyph_count = 0
 	elseif ctx.me_team >= 0 and (net.version ~= last_net_ver or now >= next_glyph_scan) then
 		last_net_ver = net.version
@@ -794,13 +795,6 @@ function M.on_update(ctx)
 	else
 		fow_intel.count = 0
 	end
-end
-
-local function fmt_cd(cd)
-	if cd >= 10 then
-		return tostring(math.ceil(cd))
-	end
-	return string.format("%.1f", cd)
 end
 
 local function fmt_mmss(sec)
@@ -848,10 +842,9 @@ local function draw_centered_text(font, fsize, txt, cx, cy, color)
 	Render.Text(font, fsize, txt, Vec2(x, y), color)
 end
 
-local function draw_icon_stub(p0, p1, sz, glyph, rounding, gray)
+local function draw_icon_stub(p0, p1, sz, glyph, rounding, unlearned)
 	Render.FilledRect(p0, p1, C_STUB_BG, rounding, Enum.DrawFlags.RoundCornersAll)
-	local col = gray and C_UNLEARNED or C_MUTED
-	draw_centered_text(font_fa, math.max(9, math.floor(sz * 0.52)), glyph, (p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5, col)
+	draw_centered_text(font_fa, math.max(9, math.floor(sz * 0.52)), glyph, (p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5, unlearned and C_UNLEARNED or C_MUTED)
 end
 
 local function draw_abilities_row(entry, cx, top_y, sz)
@@ -953,7 +946,7 @@ local function draw_items_row(entry, cx, top_y, isz)
 		if it.icon > 0 then
 			Render.Image(it.icon, p0, Vec2(isz, isz), C_WHITE, rounding, Enum.DrawFlags.RoundCornersAll, UV_ZERO, UV_ONE, gray)
 		else
-			draw_icon_stub(p0, p1, isz, "\u{f0b1}", rounding, false)
+			draw_icon_stub(p0, p1, isz, "\u{f0b1}", rounding)
 		end
 
 		if on_cd then
@@ -983,6 +976,7 @@ local function ensure_panel_pos(screen, total_h)
 		panel_x = sx >= 0 and sx or math.floor(screen.x - panel_w - 16)
 		panel_y = sy >= 0 and sy or 140
 	end
+	if drag.active and Menu.Opened() then drag.active = false end
 	if drag.active then
 		local mx, my = Input.GetCursorPos()
 		panel_x = math.floor(mx - drag.dx + 0.5)
@@ -1001,6 +995,14 @@ local function draw_glyph_panel(ctx)
 	local screen = Render.ScreenSize()
 	local total_h = header_h + glyph_count * row_h + 4
 	ensure_panel_pos(screen, total_h)
+	if cfg.v.core.debug then
+		local first = glyph_rows[1]
+		local mode = first.team ~= ctx.me_team and "enemy" or (first.ready and "own" or "waiting")
+		if mode ~= last_glyph_mode then
+			last_glyph_mode = mode
+			log.info("overlay glyph", { mode = mode, rows = glyph_count, team = first.team, x = panel_x, y = panel_y })
+		end
+	end
 
 	local x = panel_x
 	local y = panel_y
@@ -1011,7 +1013,7 @@ local function draw_glyph_panel(ctx)
 
 	local gsz = text_size(font_fa, 11, "\u{f3ed}")
 	Render.Text(font_fa, 11, "\u{f3ed}", Vec2(x + 8, math.floor(y + (header_h - gsz.y) * 0.5)), C_TEXT)
-	local title = loc.t("x6_ov_glyph_title")
+	local title = loc.t(glyph_rows[1].team == ctx.me_team and "x6_ov_glyph_own" or "x6_ov_glyph_title")
 	local tsz = text_size(font_bold, 11, title)
 	Render.Text(font_bold, 11, title, Vec2(x + 24, math.floor(y + (header_h - tsz.y) * 0.5)), C_TEXT)
 
@@ -1027,18 +1029,21 @@ local function draw_glyph_panel(ctx)
 		if row.icon1 > 0 then
 			Render.Image(row.icon1, Vec2(ix, iy), Vec2(18, 18), C_WHITE, 9, Enum.DrawFlags.RoundCornersAll, UV_ZERO, UV_ONE, 0)
 		else
-			draw_icon_stub(Vec2(ix, iy), Vec2(ix + 18, iy + 18), 18, "\u{f007}", 9, false)
+			draw_icon_stub(Vec2(ix, iy), Vec2(ix + 18, iy + 18), 18, "\u{f007}", 9)
 		end
 		if row.icon2 > 0 then
 			Render.Image(row.icon2, Vec2(ix + 13, iy + 2), Vec2(16, 16), C_WHITE, 8, Enum.DrawFlags.RoundCornersAll, UV_ZERO, UV_ONE, 0)
 		end
 
-		local rem = row.ready - dota_t
+		local rem = row.ready and (row.ready - dota_t)
 		local status_txt
 		local status_col
 		local bar_ratio = 0
 
-		if row.cd > 0 and row.cd == glyph_base_cd and rem > 0 and (row.cd - rem) < glyph_duration then
+		if rem == nil then
+			status_txt = loc.t("x6_ov_glyph_wait")
+			status_col = C_MUTED
+		elseif row.cd > 0 and row.cd == glyph_base_cd and rem > 0 and (row.cd - rem) < glyph_duration then
 			local act_rem = glyph_duration - (row.cd - rem)
 			local qk = math.floor(math.max(0, act_rem) * 10)
 			if row.q_key ~= qk or row.q_mode ~= 1 or row.q_pfx ~= active_pfx then
@@ -1085,7 +1090,7 @@ end
 
 local meta_widths = { 0, 0, 0, 0 }
 
-local function draw_meta_strip(entry, cx, top_y, ov)
+local function draw_meta_strip(entry, cx, top_y)
 	local pn = entry.meta_count
 	if pn == 0 then return end
 	local mp = entry.meta_parts
@@ -1161,7 +1166,7 @@ function M.on_draw(ctx)
 		for i = 1, enemy_count do
 			local entry = enemy_pool[i]
 			local h = entry.hero
-			if h ~= nil and Entity.IsAlive(h) and not Entity.IsDormant(h) then
+			if h ~= nil and Entity.IsAlive(h) and not Entity.IsDormant(h) and NPC.IsVisible(h) then
 				local wx, wy, wz = Entity.GetAbsOriginXYZ(h)
 				local pos, vis = Render.WorldToScreen(Vector(wx, wy, wz))
 				if vis then
@@ -1176,7 +1181,7 @@ function M.on_draw(ctx)
 						cur_y = cur_y + it_sz + 8
 					end
 					if show_meta then
-						draw_meta_strip(entry, cx, cur_y, ov)
+						draw_meta_strip(entry, cx, cur_y)
 					end
 				end
 			end
@@ -1196,7 +1201,7 @@ function M.on_key(data)
 	local ov = cfg.v.overlay
 	local has_glyph = ov.glyph and glyph_count > 0
 	local has_fow = ov.fow_inspect and fow_intel.count > 0
-	if not ov.enabled or (not has_glyph and not has_fow) then return true end
+	if not ov.enabled or Menu.Opened() or (not has_glyph and not has_fow) then drag.active = false; return true end
 	if data.key ~= Enum.ButtonCode.KEY_MOUSE1 then return true end
 
 	if data.event == Enum.EKeyEvent.EKeyEvent_KEY_DOWN then
@@ -1229,11 +1234,16 @@ function M.on_game_end()
 	next_hero_scan = 0
 	next_glyph_scan = 0
 	last_net_ver = -1
+	last_glyph_mode = nil
 	drag.active = false
 	team_map = {}
 	enemy_inv_sig = {}
-	enemy_ab_cache = {}
 	enemy_ps_track = {}
+	logged_inventory = false
+	last_options = -1
+	ability_icons = {}
+	hero_icons = {}
+	item_icons.clear()
 	ts_cache = {}
 	ts_count = 0
 end

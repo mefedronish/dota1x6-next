@@ -1,4 +1,5 @@
 local cfg = use("core.cfg")
+local ctx = use("core.ctx")
 local log = use("core.log")
 
 local ok_json, JSON = pcall(require, "assets.JSON")
@@ -6,8 +7,9 @@ if not ok_json or type(JSON) ~= "table" then
 	JSON = nil
 end
 
-local ATTR_DATA = "x6_net_v4"
-local ATTR_VER = "x6_net_ver"
+local ATTR_KEY = "x6_net_v5"
+local ATTR_ERR = "x6_net_err"
+local ATTR_ACK = "x6_net_ack"
 local PANEL_CANDIDATES = {
 	"Upgrades_Button",
 	"LoadAfterPick",
@@ -19,388 +21,281 @@ local PANEL_CANDIDATES = {
 	"Hud",
 }
 
-local INIT_JS = [=[
-(function(){
+local SYNC_BODY_JS = [=[
 	var root = $.GetContextPanel();
-	if (!root || typeof CustomNetTables === "undefined") return;
-	var G = (typeof GameUI !== "undefined" && GameUI.CustomUIConfig) ? GameUI.CustomUIConfig() : root;
-	if (!G._x6_v4) {
-		G._x6_v4 = {
-			host: root,
-			inMatch: false,
-			lp: -1,
-			lt: -1,
-			ver: 0,
-			ph_cached: false,
-			nt_hooked: false,
-			ev_hooked: false,
-			seq: 0,
-			dirty: {},
-			cache: {
-				upgrades: {},
-				networth: {},
-				glyph: {},
-				players_heroes: {},
-				spectator_points: {},
-				voice_radius: {},
+	if (!root) return;
+	try {
+		if (typeof CustomNetTables === "undefined") throw Error("no CustomNetTables");
+		var ginfo = safeGet("glyph", "info");
+		if (!ginfo && !safeGet("custom_pick", "game_mode") && !safeGet("players_heroes", "0"))
+			throw Error("tables not ready");
+		var G = (typeof GameUI !== "undefined" && GameUI.CustomUIConfig) ? GameUI.CustomUIConfig() : root;
+		if (!G._x6s5) {
+			G._x6s5 = {
 				pstats: {},
 				kunkka: null,
 				tooltip: {},
+				heroes: {},
 				choise: null,
-				custom_pick: {},
-				server_data: {},
-				sub_data: {},
-				player_heroes: {}
-			}
-		};
-	}
-	var B = G._x6_v4;
-	B.host = root;
-	function bumpVer() {
-		B.ver++;
-		try {
-			if (B.host && B.host.IsValid()) {
-				B.host.SetAttributeString("x6_net_ver", String(B.ver));
-			}
-		} catch (e) {}
-	}
-	function mark(sec) {
-		B.dirty[sec] = true;
-		bumpVer();
-	}
-	function packNetworth(v) {
-		if (!v) return null;
-		var e = {};
-		if (v.place !== undefined) e.place = v.place;
-		if (v.hero_name !== undefined) e.hero_name = v.hero_name;
-		if (v.legendary !== undefined) e.legendary = v.legendary;
-		if (v.legendary_talent !== undefined) e.legendary_talent = v.legendary_talent;
-		return e;
-	}
-	function packSubData(v) {
-		if (!v) return null;
-		var hd = {};
-		if (v.heroes_data) {
-			for (var hk in v.heroes_data) {
-				var hv = v.heroes_data[hk];
-				if (hv) {
-					var lv = Number(hv.level || 0);
-					var ex = Number(hv.exp || 0);
-					if (lv > 1 || ex > 0) hd[hk] = { l: lv, e: ex };
-				}
-			}
+				seq: 0
+			};
 		}
-		return { hide_tier: v.hide_tier || 0, heroes_data: hd };
-	}
-	function readIds(tbl, maxId) {
-		var res = {};
-		for (var i = 0; i < maxId; i++) {
-			var v = CustomNetTables.GetTableValue(tbl, String(i));
-			if (v) res[String(i)] = v;
+		var S = G._x6s5;
+		var hooks = root._x6_event_hooks;
+		if (!hooks || hooks.state !== S) {
+			hooks = {state: S};
+			root._x6_event_hooks = hooks;
 		}
-		return res;
-	}
-	function readNetworth(maxId) {
-		var res = {};
-		for (var i = 0; i < maxId; i++) {
-			var v = CustomNetTables.GetTableValue("networth_players", String(i));
-			if (v) res[String(i)] = packNetworth(v);
+		S.panel = root;
+		function subEv(sub, ev, fn) {
+			if (hooks[ev]) return;
+			try {
+				sub.call(GameEvents, ev, function(d) {
+					if (G._x6s5 === S && S.panel === root) fn(d);
+				});
+				hooks[ev] = true;
+			} catch (e) {}
 		}
-		return res;
-	}
-	function readSubData(maxId) {
-		var res = {};
-		for (var i = 0; i < maxId; i++) {
-			var v = CustomNetTables.GetTableValue("sub_data", String(i));
-			if (v) res[String(i)] = packSubData(v);
-		}
-		return res;
-	}
-	function getLocalIds() {
-		var lp = (typeof Game !== "undefined" && Game.GetLocalPlayerID) ? Game.GetLocalPlayerID() : -1;
-		if (lp < 0 && typeof Players !== "undefined" && Players.GetLocalPlayer) lp = Players.GetLocalPlayer();
-		var lt = (lp >= 0 && typeof Players !== "undefined" && Players.GetTeam) ? Players.GetTeam(lp) : -1;
-		return { lp: lp, lt: lt };
-	}
-	if (!B.nt_hooked && typeof CustomNetTables.SubscribeNetTableListener === "function") {
-		B.nt_hooked = true;
-		CustomNetTables.SubscribeNetTableListener("upgrades_player", function(tbl, key, val) {
-			var sk = String(key);
-			if (val) B.cache.upgrades[sk] = val; else delete B.cache.upgrades[sk];
-			mark("upgrades");
-		});
-		CustomNetTables.SubscribeNetTableListener("networth_players", function(tbl, key, val) {
-			var sk = String(key);
-			if (val) B.cache.networth[sk] = packNetworth(val); else delete B.cache.networth[sk];
-			mark("networth");
-		});
-		CustomNetTables.SubscribeNetTableListener("glyph", function(tbl, key, val) {
-			var sk = String(key);
-			if (val) B.cache.glyph[sk] = val; else delete B.cache.glyph[sk];
-			mark("glyph");
-		});
-		CustomNetTables.SubscribeNetTableListener("players_heroes", function(tbl, key, val) {
-			var sk = String(key);
-			if (val) B.cache.players_heroes[sk] = val; else delete B.cache.players_heroes[sk];
-			mark("players_heroes");
-		});
-		CustomNetTables.SubscribeNetTableListener("spectator_points", function(tbl, key, val) {
-			var sk = String(key);
-			if (val) B.cache.spectator_points[sk] = val; else delete B.cache.spectator_points[sk];
-			mark("spectator_points");
-		});
-		CustomNetTables.SubscribeNetTableListener("voice_radius", function(tbl, key, val) {
-			var sk = String(key);
-			if (sk === "config") {
-				if (val) B.cache.voice_radius.config = val; else delete B.cache.voice_radius.config;
-				mark("voice_radius");
-			} else if (B.lp >= 0 && sk === String(B.lp)) {
-				if (val) B.cache.voice_radius.me = val; else delete B.cache.voice_radius.me;
-				mark("voice_radius");
-			}
-		});
-		CustomNetTables.SubscribeNetTableListener("custom_pick", function(tbl, key, val) {
-			if (B.inMatch) return;
-			var sk = String(key);
-			if (val) B.cache.custom_pick[sk] = val; else delete B.cache.custom_pick[sk];
-			mark("custom_pick");
-		});
-		CustomNetTables.SubscribeNetTableListener("server_data", function(tbl, key, val) {
-			if (B.inMatch) return;
-			var sk = String(key);
-			if (val) B.cache.server_data[sk] = val; else delete B.cache.server_data[sk];
-			mark("server_data");
-		});
-		CustomNetTables.SubscribeNetTableListener("sub_data", function(tbl, key, val) {
-			if (B.inMatch) return;
-			var sk = String(key);
-			if (val) B.cache.sub_data[sk] = packSubData(val); else delete B.cache.sub_data[sk];
-			mark("sub_data");
-		});
-	}
-	if (!B.ev_hooked && typeof GameEvents !== "undefined") {
-		var sub = GameEvents.Subscribe_custom || GameEvents.Subscribe;
-		if (sub) {
-			B.ev_hooked = true;
-			sub("update_player_stats", function(d) {
-				if (!d || d.id === undefined) return;
-				B.cache.pstats[String(d.id)] = {
-					id: d.id,
-					str: d.str || 0,
-					agi: d.agi || 0,
-					int: d.int || 0,
-					cast_range: d.cast_range || 0,
-					cdr: d.cdr !== undefined ? d.cdr : 1
-				};
-				mark("pstats");
-			});
-			sub("UpdateKunkkaPanel", function(d) {
-				if (!d) return;
-				B.seq++;
-				B.cache.kunkka = {
-					angle: d.angle || 0,
-					distance: d.distance || 0,
-					empty: d.empty || 0,
-					timer: d.timer || 0,
-					seq: B.seq
-				};
-				mark("kunkka");
-			});
-			sub("stats_tooltip_data", function(d) {
-				if (!d) return;
-				B.seq++;
-				B.cache.tooltip[String(d.request || 0)] = {
-					cooldown: d.cooldown || 0,
-					health: d.health || 0,
-					health_bonus: d.health_bonus || 0,
-					mana: d.mana || 0,
-					mana_bonus: d.mana_bonus || 0,
-					attack_speed_bonus: d.attack_speed_bonus || 0,
-					cast_range: d.cast_range || 0,
-					item_damage: d.item_damage || 0,
-					attack_lifesteal: d.attack_lifesteal || 0,
-					spell_lifesteal: d.spell_lifesteal || 0,
-					heal: d.heal || 0,
-					crits: d.crits || [],
-					accuracy: d.accuracy || 0,
-					seq: B.seq
-				};
-				mark("tooltip");
-			});
-			sub("mm_1x6_player_heroes", function(d) {
-				if (B.inMatch || !d) return;
-				var acc = String(d.account || "");
-				if (!acc) return;
-				if (d.error) {
-					B.cache.player_heroes[acc] = { err: 1, rows: [] };
-					mark("player_heroes");
-					return;
-				}
-				var part = Number(d.part || 1);
-				if (part <= 1 || !B.cache.player_heroes[acc] || !B.cache.player_heroes[acc].rows) {
-					B.cache.player_heroes[acc] = { err: 0, rows: [] };
-				}
-				var dst = B.cache.player_heroes[acc].rows;
-				var rows = d.rows;
-				if (rows) {
-					for (var rkey in rows) {
-						var r = rows[rkey];
-						if (r && r.hero) {
-							var tals = [];
-							if (r.talents) {
-								for (var tkey in r.talents) {
-									var t = r.talents[tkey];
-									if (t) tals.push({ skill: t.skill, games: t.games || 0, place: t.place || 0 });
+		if (typeof GameEvents !== "undefined" && !hooks.ready) {
+			var sub = GameEvents.Subscribe_custom || GameEvents.Subscribe;
+			if (sub) {
+				subEv(sub, "update_player_stats", function(d) {
+					var St = G._x6s5;
+					if (!St || !d || d.id === undefined) return;
+					St.pstats[String(d.id)] = {
+						id: d.id,
+						str: d.str || 0,
+						agi: d.agi || 0,
+						int: d.int || 0,
+						cast_range: d.cast_range || 0,
+						cdr: d.cdr !== undefined ? d.cdr : 1
+					};
+				});
+				subEv(sub, "UpdateKunkkaPanel", function(d) {
+					var St = G._x6s5;
+					if (!St || !d) return;
+					St.seq++;
+					St.kunkka = {
+						angle: d.angle || 0,
+						distance: d.distance || 0,
+						empty: d.empty || 0,
+						timer: d.timer || 0,
+						seq: St.seq
+					};
+				});
+				subEv(sub, "stats_tooltip_data", function(d) {
+					var St = G._x6s5;
+					if (!St || !d) return;
+					St.seq++;
+					St.tooltip[String(d.request || 0)] = {
+						cooldown: d.cooldown || 0,
+						health: d.health || 0,
+						health_bonus: d.health_bonus || 0,
+						mana: d.mana || 0,
+						mana_bonus: d.mana_bonus || 0,
+						attack_speed_bonus: d.attack_speed_bonus || 0,
+						cast_range: d.cast_range || 0,
+						item_damage: d.item_damage || 0,
+						attack_lifesteal: d.attack_lifesteal || 0,
+						spell_lifesteal: d.spell_lifesteal || 0,
+						heal: d.heal || 0,
+						crits: d.crits || [],
+						accuracy: d.accuracy || 0,
+						seq: St.seq
+					};
+				});
+				subEv(sub, "mm_1x6_player_heroes", function(d) {
+					var St = G._x6s5;
+					if (!St || !d) return;
+					var acc = String(d.account || "");
+					if (!acc) return;
+					if (d.error) {
+						St.heroes[acc] = { err: 1, rows: [] };
+						return;
+					}
+					var part = Number(d.part || 1);
+					if (part <= 1 || !St.heroes[acc] || !St.heroes[acc].rows) {
+						St.heroes[acc] = { err: 0, rows: [] };
+					}
+					var dst = St.heroes[acc].rows;
+					var rows = d.rows;
+					if (rows) {
+						for (var rkey in rows) {
+							var r = rows[rkey];
+							if (r && r.hero) {
+								var tals = [];
+								if (r.talents) {
+									for (var tkey in r.talents) {
+										var t = r.talents[tkey];
+										if (t) tals.push({ skill: t.skill, games: t.games || 0, place: t.place || 0 });
+									}
 								}
+								dst.push({ hero: r.hero, mode: r.mode, games: r.games || 0, place: r.place || 0, rating: r.rating || 0, talents: tals });
 							}
-							dst.push({ hero: r.hero, mode: r.mode, games: r.games || 0, place: r.place || 0, rating: r.rating || 0, talents: tals });
 						}
 					}
-				}
-				mark("player_heroes");
-			});
-			sub("show_choise", function(d) {
-				if (!d) return;
-				B.seq++;
-				var arr = [];
-				if (d.choise) {
-					for (var k in d.choise) {
-						var c = d.choise[k];
-						if (c && c.name) arr.push({ idx: Number(k), name: c.name, sn: c.skill_number || 0 });
+				});
+				subEv(sub, "show_choise", function(d) {
+					var St = G._x6s5;
+					if (!St || !d) return;
+					St.seq++;
+					var arr = [];
+					if (d.choise) {
+						for (var k in d.choise) {
+							var c = d.choise[k];
+							if (c && c.name) arr.push({ idx: Number(k), name: c.name, sn: c.skill_number || 0 });
+						}
+					}
+					St.choise = { rarity: d.rarity || "", after_legen: d.after_legen || 0, refresh: d.refresh || 0, choise: arr, seq: St.seq };
+				});
+				subEv(sub, "end_choise", function() {
+					var St = G._x6s5;
+					if (!St) return;
+					St.seq++;
+					St.choise = null;
+				});
+				hooks.ready = hooks.update_player_stats && hooks.UpdateKunkkaPanel && hooks.stats_tooltip_data &&
+					hooks.mm_1x6_player_heroes && hooks.show_choise && hooks.end_choise;
+			}
+		}
+		function safeGet(tbl, key) {
+			try {
+				return CustomNetTables.GetTableValue(tbl, key);
+			} catch (e) {
+				return null;
+			}
+		}
+		function packNetworth(v) {
+			if (!v) return null;
+			var e = {};
+			if (v.place !== undefined) e.place = v.place;
+			if (v.hero_name !== undefined) e.hero_name = v.hero_name;
+			if (v.legendary !== undefined) e.legendary = v.legendary;
+			if (v.legendary_talent !== undefined) e.legendary_talent = v.legendary_talent;
+			return e;
+		}
+		function packSubData(v) {
+			if (!v) return null;
+			var hd = {};
+			if (v.heroes_data) {
+				for (var hk in v.heroes_data) {
+					var hv = v.heroes_data[hk];
+					if (hv) {
+						var lv = Number(hv.level || 0);
+						var ex = Number(hv.exp || 0);
+						if (lv > 1 || ex > 0) hd[hk] = { l: lv, e: ex };
 					}
 				}
-				B.cache.choise = { rarity: d.rarity || "", after_legen: d.after_legen || 0, refresh: d.refresh || 0, choise: arr, seq: B.seq };
-				mark("choise");
-			});
-			sub("end_choise", function() {
-				B.seq++;
-				B.cache.choise = false;
-				mark("choise");
-			});
+			}
+			return { hide_tier: v.hide_tier || 0, heroes_data: hd };
 		}
-	}
-	B.full = function(targetPanel, inMatch) {
-		B.host = targetPanel;
-		B.inMatch = inMatch;
-		var ids = getLocalIds();
-		B.lp = ids.lp;
-		B.lt = ids.lt;
+		function readIds(tbl, maxId) {
+			var res = {};
+			for (var i = 0; i < maxId; i++) {
+				var v = safeGet(tbl, String(i));
+				if (v) res[String(i)] = v;
+			}
+			return res;
+		}
+		function readNetworth(maxId) {
+			var res = {};
+			for (var i = 0; i < maxId; i++) {
+				var v = safeGet("networth_players", String(i));
+				if (v) res[String(i)] = packNetworth(v);
+			}
+			return res;
+		}
+		function readSubData(maxId) {
+			var res = {};
+			for (var i = 0; i < maxId; i++) {
+				var v = safeGet("sub_data", String(i));
+				if (v) res[String(i)] = packSubData(v);
+			}
+			return res;
+		}
+		function getLocalIds() {
+			var lp = (typeof Game !== "undefined" && Game.GetLocalPlayerID) ? Game.GetLocalPlayerID() : -1;
+			if (lp < 0 && typeof Players !== "undefined" && Players.GetLocalPlayer) lp = Players.GetLocalPlayer();
+			var lt = (lp >= 0 && typeof Players !== "undefined" && Players.GetTeam) ? Players.GetTeam(lp) : -1;
+			return { lp: lp, lt: lt };
+		}
 		var maxId = 14;
+		var ids = getLocalIds();
+		var lp = ids.lp;
+		var lt = ids.lt;
 		var glyph = {};
-		var ginfo = CustomNetTables.GetTableValue("glyph", "info");
 		if (ginfo) glyph["info"] = ginfo;
 		for (var t = 0; t <= 15; t++) {
-			var gv = CustomNetTables.GetTableValue("glyph", String(t));
+			var gv = safeGet("glyph", String(t));
 			if (gv) glyph[String(t)] = gv;
 		}
 		var vr = {};
-		var vcfg = CustomNetTables.GetTableValue("voice_radius", "config");
+		var vcfg = safeGet("voice_radius", "config");
 		if (vcfg) vr.config = vcfg;
-		if (B.lp >= 0) {
-			var vme = CustomNetTables.GetTableValue("voice_radius", String(B.lp));
+		if (lp >= 0) {
+			var vme = safeGet("voice_radius", String(lp));
 			if (vme) vr.me = vme;
 		}
-		var ph;
-		if (inMatch && B.ph_cached) {
-			ph = B.cache.players_heroes;
-		} else {
-			ph = readIds("players_heroes", maxId);
-			if (inMatch) {
-				for (var pk in ph) { B.ph_cached = true; break; }
-			}
+		var inventory = {};
+		if (units && units.length) {
+			try {
+				for (var u = 0; u < units.length; u++) {
+					var unit = units[u];
+					if (!Entities.IsValidEntity(unit)) continue;
+					var items = [];
+					for (var n = 0; n < 7; n++) {
+						var slot = n === 6 ? 16 : n;
+						var it = Entities.GetItemInSlot(unit, slot);
+						if (it < 0 || !Entities.IsValidEntity(it)) continue;
+						var name = Abilities.GetAbilityName(it);
+						if (!name || name.indexOf("item_recipe") === 0) continue;
+						items.push({slot: slot, name: name, cd: Abilities.GetCooldownTimeRemaining(it)});
+					}
+					if (items.length) inventory[String(unit)] = items;
+				}
+			} catch (e) {}
 		}
-		B.cache.upgrades = readIds("upgrades_player", maxId);
-		B.cache.networth = readNetworth(maxId);
-		B.cache.glyph = glyph;
-		B.cache.players_heroes = ph;
-		B.cache.spectator_points = readIds("spectator_points", maxId);
-		B.cache.voice_radius = vr;
 		var payload = {
-			lp: B.lp,
-			lt: B.lt,
-			upgrades: B.cache.upgrades,
-			networth: B.cache.networth,
-			glyph: B.cache.glyph,
-			players_heroes: B.cache.players_heroes,
-			spectator_points: B.cache.spectator_points,
-			voice_radius: B.cache.voice_radius,
-			pstats: B.cache.pstats,
-			tooltip: B.cache.tooltip
+			lp: lp,
+			lt: lt,
+			upgrades: readIds("upgrades_player", maxId),
+			networth: readNetworth(maxId),
+			glyph: glyph,
+			players_heroes: readIds("players_heroes", maxId),
+			inventory: inventory,
+			spectator_points: readIds("spectator_points", maxId),
+			voice_radius: vr,
+			pstats: S.pstats,
+			tooltip: S.tooltip
 		};
-		if (B.cache.kunkka) payload.kunkka = B.cache.kunkka;
-		if (B.cache.choise) payload.choise = B.cache.choise;
+		if (S.kunkka) payload.kunkka = S.kunkka;
+		if (S.choise) payload.choise = S.choise;
 		if (!inMatch) {
 			var cpick = {};
 			var cpKeys = ["pick_state", "banned_heroes", "game_mode", "hero_list_extra", "active_player", "player_lobby", "player_list", "lp_offers"];
 			for (var j = 0; j < cpKeys.length; j++) {
-				var cv = CustomNetTables.GetTableValue("custom_pick", cpKeys[j]);
+				var cv = safeGet("custom_pick", cpKeys[j]);
 				if (cv) cpick[cpKeys[j]] = cv;
 			}
-			B.cache.custom_pick = cpick;
-			B.cache.server_data = readIds("server_data", maxId);
-			B.cache.sub_data = readSubData(maxId);
-			payload.custom_pick = B.cache.custom_pick;
-			payload.server_data = B.cache.server_data;
-			payload.sub_data = B.cache.sub_data;
-			payload.player_heroes = B.cache.player_heroes;
+			payload.custom_pick = cpick;
+			payload.server_data = readIds("server_data", maxId);
+			payload.sub_data = readSubData(maxId);
+			payload.player_heroes = S.heroes;
 		}
-		B.dirty = {};
-		B.ver++;
-		targetPanel.SetAttributeString("x6_net_v4", JSON.stringify(payload));
-		targetPanel.SetAttributeString("x6_net_ver", String(B.ver));
-	};
-	B.flush = function(targetPanel, inMatch) {
-		B.host = targetPanel;
-		B.inMatch = inMatch;
-		var ids = getLocalIds();
-		var patch = {};
-		var hasAny = false;
-		if (ids.lp !== B.lp) { B.lp = ids.lp; patch.lp = ids.lp; hasAny = true; }
-		if (ids.lt !== B.lt) { B.lt = ids.lt; patch.lt = ids.lt; hasAny = true; }
-		for (var sec in B.dirty) {
-			if (B.dirty[sec]) {
-				patch[sec] = B.cache[sec];
-				hasAny = true;
-			}
-		}
-		B.dirty = {};
-		if (hasAny) {
-			targetPanel.SetAttributeString("x6_net_v4", JSON.stringify(patch));
-		} else {
-			targetPanel.SetAttributeString("x6_net_v4", "");
-		}
-		targetPanel.SetAttributeString("x6_net_ver", String(B.ver));
-	};
-	B.reset = function() {
-		B.ph_cached = false;
-		B.lp = -1;
-		B.lt = -1;
-		B.seq = 0;
-		B.dirty = {};
-		B.cache.upgrades = {};
-		B.cache.networth = {};
-		B.cache.glyph = {};
-		B.cache.players_heroes = {};
-		B.cache.spectator_points = {};
-		B.cache.voice_radius = {};
-		B.cache.pstats = {};
-		B.cache.kunkka = null;
-		B.cache.tooltip = {};
-		B.cache.choise = null;
-		B.cache.custom_pick = {};
-		B.cache.server_data = {};
-		B.cache.sub_data = {};
-		B.cache.player_heroes = {};
-		bumpVer();
-	};
-})();
+		root.SetAttributeString("x6_net_v5", JSON.stringify(payload));
+		root.SetAttributeString("x6_net_err", "");
+		S.tick = (S.tick || 0) + 1;
+		root.SetAttributeString("x6_net_ack", String(S.tick));
+	} catch (e) {
+		try { root.SetAttributeString("x6_net_err", String(e)); } catch (_) {}
+	}
+})(
 ]=]
 
-local CALL_FULL_MATCH_JS = "(function(){var G=(typeof GameUI!=='undefined'&&GameUI.CustomUIConfig)?GameUI.CustomUIConfig():$.GetContextPanel();if(G&&G._x6_v4&&G._x6_v4.full)G._x6_v4.full($.GetContextPanel(),true);})();"
-local CALL_FULL_PICK_JS = "(function(){var G=(typeof GameUI!=='undefined'&&GameUI.CustomUIConfig)?GameUI.CustomUIConfig():$.GetContextPanel();if(G&&G._x6_v4&&G._x6_v4.full)G._x6_v4.full($.GetContextPanel(),false);})();"
-local CALL_FLUSH_MATCH_JS = "(function(){var G=(typeof GameUI!=='undefined'&&GameUI.CustomUIConfig)?GameUI.CustomUIConfig():$.GetContextPanel();if(G&&G._x6_v4&&G._x6_v4.flush)G._x6_v4.flush($.GetContextPanel(),true);})();"
-local CALL_FLUSH_PICK_JS = "(function(){var G=(typeof GameUI!=='undefined'&&GameUI.CustomUIConfig)?GameUI.CustomUIConfig():$.GetContextPanel();if(G&&G._x6_v4&&G._x6_v4.flush)G._x6_v4.flush($.GetContextPanel(),false);})();"
-local CALL_RESET_JS = "(function(){var G=(typeof GameUI!=='undefined'&&GameUI.CustomUIConfig)?GameUI.CustomUIConfig():$.GetContextPanel();if(G&&G._x6_v4&&G._x6_v4.reset)G._x6_v4.reset();})();"
+local SYNC_MATCH_JS = "(function(units){var inMatch = true;\n" .. SYNC_BODY_JS
+local SYNC_PICK_JS = "(function(units){var inMatch = false;\n" .. SYNC_BODY_JS .. ");"
+local SYNC_DEFAULT_JS = SYNC_MATCH_JS .. ");"
+local RESET_JS = "(function(){var G=(typeof GameUI!=='undefined'&&GameUI.CustomUIConfig)?GameUI.CustomUIConfig():$.GetContextPanel();if(G&&G._x6s5){G._x6s5.pstats={};G._x6s5.kunkka=null;G._x6s5.choise=null;G._x6s5.tooltip={};G._x6s5.heroes={};}})();"
 
 local M = {
 	data = {
@@ -416,6 +311,7 @@ local M = {
 		sub_data = {},
 		voice_radius = {},
 		player_stats = {},
+		inventory = {},
 		kunkka = nil,
 		tooltip = {},
 		player_heroes = {},
@@ -426,47 +322,113 @@ local M = {
 
 local bridge_panel = nil
 local bridge_id = nil
-local bridge_js_ready = false
-local last_ver = ""
+local last_raw = ""
 local last_in_match = nil
-local last_full_t = 0
 local next_sync_at = 0
 local last_glyph_cnt = -1
+local next_warn_at = 0
+local stats_seen = false
+local stats_attempts = 0
+local next_stats_at = 0
+local bridge_by_name = false
 local subscribers = 0
+local missing_inventory = {}
+local inventory_units = {}
+
+-- Only ask Panorama for visible units whose native inventory was completely empty.
+function M.request_inventory(index)
+	missing_inventory[index] = true
+end
+
+local function sync_script(in_match)
+	if not in_match then return SYNC_PICK_JS end
+	if not next(missing_inventory) then return SYNC_DEFAULT_JS end
+	local n = 0
+	if cfg.v.overlay.enabled and cfg.v.overlay.items then
+		for i = 1, #ctx.enemies do
+			local h = ctx.enemies[i]
+			local index = Entity.GetIndex(h)
+			if missing_inventory[index] and NPC.IsVisible(h) then
+				n = n + 1
+				inventory_units[n] = index
+			end
+		end
+	end
+	for k in pairs(missing_inventory) do missing_inventory[k] = nil end
+	if n == 0 then return SYNC_DEFAULT_JS end
+	return SYNC_MATCH_JS .. "[" .. table.concat(inventory_units, ",", 1, n) .. "]);"
+end
 
 function M.subscribe(active)
 	subscribers = subscribers + (active and 1 or -1)
 	if subscribers < 0 then subscribers = 0 end
 end
 
+local function panel_valid(panel)
+	return panel:IsValid()
+end
+
 local function is_panel_valid(panel)
 	if panel == nil then return false end
-	local ok, valid = pcall(panel.IsValid, panel)
-	return ok and valid
+	local ok, value = pcall(panel_valid, panel)
+	return ok and (value == true or value == 1), value, ok
+end
+M.is_panel_valid = is_panel_valid
+
+local function panel_id(panel)
+	return panel:GetID()
+end
+
+-- A freshly resolved panel can still be usable when IsValid disagrees.
+function M.find_panel(name)
+	local ok, panel = pcall(Panorama.GetPanelByName, name, false)
+	if not ok or panel == nil then return nil end
+	if is_panel_valid(panel) then return panel end
+	local got_id, id = pcall(panel_id, panel)
+	if got_id and id == name then return panel end
+	return nil
+end
+
+local function get_attr(panel, key)
+	return panel:GetAttribute(key, "")
 end
 
 local function read_attr(panel, key)
-	local ok, val = pcall(panel.GetAttribute, panel, key, "")
-	if ok and type(val) == "string" then
-		return val
-	end
-	return ""
+	local ok, value = pcall(get_attr, panel, key)
+	if not ok then return "", tostring(value):sub(1, 100) end
+	return type(value) == "string" and value or ""
 end
 
-local function run_full_on_panel(panel, in_match)
-	if not is_panel_valid(panel) then return nil, "" end
-	if not bridge_js_ready then
-		local ok_init = pcall(Engine.RunScript, INIT_JS, panel)
-		if not ok_init then return nil, "" end
-		bridge_js_ready = true
+local function probe_panel(panel, name, in_match, by_name, js)
+	local valid, value, checked = is_panel_valid(panel)
+	local before = read_attr(panel, ATTR_ACK)
+	local via_name = by_name or not valid
+	local ok, result = pcall(Engine.RunScript, js, via_name and name or panel)
+	local ack, err = read_attr(panel, ATTR_ACK)
+	if (ack == "" or ack == before) and not via_name then
+		via_name = true
+		ok, result = pcall(Engine.RunScript, js, name)
+		ack, err = read_attr(panel, ATTR_ACK)
 	end
-	local ok_run = pcall(Engine.RunScript, in_match and CALL_FULL_MATCH_JS or CALL_FULL_PICK_JS, panel)
-	if not ok_run then return nil, "" end
-	local raw = read_attr(panel, ATTR_DATA)
-	if raw ~= "" then
-		return raw, read_attr(panel, ATTR_VER)
+	local why = err
+	if ack ~= "" and ack ~= before then
+		local raw, read_err = read_attr(panel, ATTR_KEY)
+		if raw ~= "" then
+			if raw == last_raw and last_in_match == in_match then return raw, nil, via_name end
+			local decoded_ok, data = pcall(JSON.decode, JSON, raw)
+			if decoded_ok and type(data) == "table" and type(data.glyph) == "table" then
+				return raw, data, via_name
+			end
+			why = "decode/" .. tostring(#raw)
+		else
+			why = read_err or "empty"
+		end
 	end
-	return nil, ""
+	local js_err = read_attr(panel, ATTR_ERR)
+	local status = checked and type(value) or "error"
+	return nil, string.format("%s:valid=%s/%s,run=%s/%s,%s", name, status,
+		tostring(value):sub(1, 80), tostring(ok), tostring(result):sub(1, 80),
+		why or (js_err ~= "" and js_err:sub(1, 100) or "no ack"))
 end
 
 local function count_keys(tbl)
@@ -480,6 +442,7 @@ end
 
 local function apply_decoded(decoded, is_full)
 	local d = M.data
+	d.inventory = type(decoded.inventory) == "table" and decoded.inventory or {}
 	if is_full or decoded.lp ~= nil then
 		d.local_player_id = tonumber(decoded.lp) or -1
 	end
@@ -535,9 +498,11 @@ local function apply_decoded(decoded, is_full)
 	M.version = M.version + 1
 
 	local gcount = count_keys(d.glyph)
-	if M.version == 1 or gcount ~= last_glyph_cnt then
+	if M.version == 1 or gcount ~= last_glyph_cnt or (not stats_seen and next(d.player_stats)) then
+		stats_seen = next(d.player_stats) ~= nil
 		last_glyph_cnt = gcount
-		log.info("net sync", { ver = M.version, panel = bridge_id or "?", glyph_keys = gcount })
+		log.info("net sync", { ver = M.version, panel = bridge_id or "?", glyph_keys = gcount,
+			orbs = count_keys(d.spectator_points), stats = count_keys(d.player_stats) })
 	end
 end
 
@@ -554,76 +519,60 @@ function M.tick(now)
 	if t < next_sync_at then return end
 	next_sync_at = t + (cfg.v.core.net_interval or 0.5)
 
-	local in_match = Engine.IsInGame() and Heroes.GetLocal() ~= nil
-	if bridge_panel ~= nil and bridge_js_ready and in_match == last_in_match then
-		if not is_panel_valid(bridge_panel) then
-			bridge_panel = nil
-			bridge_id = nil
-			bridge_js_ready = false
-		else
-			local ver_str = read_attr(bridge_panel, ATTR_VER)
-			if ver_str ~= "" then
-				if ver_str == last_ver and (t - last_full_t) < 20.0 then
-					return
-				end
-				if ver_str ~= last_ver then
-					local ok_flush = pcall(Engine.RunScript, in_match and CALL_FLUSH_MATCH_JS or CALL_FLUSH_PICK_JS, bridge_panel)
-					if ok_flush then
-						local patch_raw = read_attr(bridge_panel, ATTR_DATA)
-						last_ver = ver_str
-						if patch_raw ~= "" then
-							local ok_dec, decoded = pcall(JSON.decode, JSON, patch_raw)
-							if ok_dec and type(decoded) == "table" then
-								apply_decoded(decoded, false)
-							end
-						end
-						return
-					end
-					bridge_panel = nil
-					bridge_id = nil
-					bridge_js_ready = false
-				end
-			end
+	local in_match = ctx.in_game and ctx.me ~= nil
+	local raw, data, by_name
+	local js = sync_script(in_match)
+	if bridge_panel ~= nil and last_in_match == in_match then
+		local p = bridge_panel
+		if bridge_by_name or not is_panel_valid(p) then
+			local ok, fresh = pcall(Panorama.GetPanelByName, bridge_id, false)
+			p = ok and fresh or nil
+		end
+		if p ~= nil then
+			raw, data, by_name = probe_panel(p, bridge_id, in_match, bridge_by_name, js)
+			bridge_panel, bridge_by_name = p, by_name
 		end
 	end
-
-	local raw, ver_str = nil, ""
-	if bridge_panel ~= nil then
-		raw, ver_str = run_full_on_panel(bridge_panel, in_match)
-		if raw == nil then
-			bridge_panel = nil
-			bridge_id = nil
-			bridge_js_ready = false
-		end
-	end
-
-	if bridge_panel == nil then
+	if not raw then
+		bridge_panel, bridge_id, bridge_by_name = nil, nil, false
+		local diag = cfg.v.core.debug and t >= next_warn_at and {} or nil
 		for i = 1, #PANEL_CANDIDATES do
 			local name = PANEL_CANDIDATES[i]
-			local ok_p, p = pcall(Panorama.GetPanelByName, name, false)
-			if ok_p and p ~= nil then
-				bridge_js_ready = false
-				local res, rver = run_full_on_panel(p, in_match)
-				if res ~= nil then
-					bridge_panel = p
-					bridge_id = name
-					raw = res
-					ver_str = rver
-					log.info("net bridge ready", { panel = name })
+			local ok, p = pcall(Panorama.GetPanelByName, name, false)
+			if ok and p ~= nil then
+				raw, data, by_name = probe_panel(p, name, in_match, false, js)
+				if raw then
+					bridge_panel, bridge_id, bridge_by_name = p, name, by_name
+					if cfg.v.core.debug then
+						local _, value, checked = is_panel_valid(p)
+						log.info("net bridge ready", { panel = name, in_match = in_match,
+							via = by_name and "name" or "panel",
+							valid = (checked and type(value) or "error") .. "/" .. tostring(value) })
+					end
 					break
 				end
+				if diag then diag[#diag + 1] = data end
 			end
+		end
+		if not raw then
+			if diag then
+				next_warn_at = t + 30
+				log.info("net bridge waiting", { in_match = in_match, found = #diag, diag = table.concat(diag, ";") })
+			end
+			return
 		end
 	end
 
-	if raw == nil or raw == "" then return end
-	local ok_dec, decoded = pcall(JSON.decode, JSON, raw)
-	if not ok_dec or type(decoded) ~= "table" then return end
-
-	last_ver = ver_str
-	last_in_match = in_match
-	last_full_t = t
-	apply_decoded(decoded, true)
+	M.synced_at = ctx.now
+	if data then
+		last_raw, last_in_match = raw, in_match
+		apply_decoded(data, true)
+	end
+	if in_match and stats_attempts < 3 and t >= next_stats_at and not next(M.data.player_stats) then
+		next_stats_at = t + 5
+		stats_attempts = stats_attempts + 1
+		M.send_custom("request_player_stats", {})
+	end
 end
 
 function M.send_custom(event_name, payload, panel_override)
@@ -636,32 +585,24 @@ function M.send_custom(event_name, payload, panel_override)
 		event_name,
 		encoded
 	)
-	local ctx_panel = nil
-	if is_panel_valid(panel_override) then
-		ctx_panel = panel_override
-	else
-		local p1 = Panorama.GetPanelByName("LoadAfterPick", false)
-		if is_panel_valid(p1) then
-			ctx_panel = p1
-		elseif is_panel_valid(bridge_panel) then
-			ctx_panel = bridge_panel
-		else
-			local p2 = Panorama.GetPanelByName("Upgrades_Button", false)
-			if is_panel_valid(p2) then
-				ctx_panel = p2
-			else
-				local p3 = Panorama.GetPanelByName("hero_pick", false)
-				if is_panel_valid(p3) then ctx_panel = p3 end
-			end
-		end
+	local ctx_panel = is_panel_valid(panel_override) and panel_override or nil
+	if not ctx_panel and panel_override then
+		local ok, name = pcall(panel_id, panel_override)
+		if ok and type(name) == "string" and name ~= "" then ctx_panel = name end
+	end
+	if not ctx_panel and bridge_by_name then ctx_panel = bridge_id end
+	if not ctx_panel then
+		ctx_panel = M.find_panel("LoadAfterPick") or (is_panel_valid(bridge_panel) and bridge_panel)
+			or M.find_panel("Upgrades_Button") or M.find_panel("hero_pick")
 	end
 	if ctx_panel == nil then return false end
-	return Engine.RunScript(js, ctx_panel) == true
+	local ok_run, res_run = pcall(Engine.RunScript, js, ctx_panel)
+	return ok_run and (res_run == true or res_run == 1)
 end
 
 function M.reset()
-	if is_panel_valid(bridge_panel) then
-		pcall(Engine.RunScript, CALL_RESET_JS, bridge_panel)
+	if bridge_by_name or is_panel_valid(bridge_panel) then
+		pcall(Engine.RunScript, RESET_JS, bridge_by_name and bridge_id or bridge_panel)
 	end
 	M.data.local_player_id = -1
 	M.data.local_team = -1
@@ -675,19 +616,24 @@ function M.reset()
 	M.data.sub_data = {}
 	M.data.voice_radius = {}
 	M.data.player_stats = {}
+	M.data.inventory = {}
+	M.synced_at = nil
+	missing_inventory = {}
 	M.data.kunkka = nil
 	M.data.tooltip = {}
 	M.data.player_heroes = {}
 	M.data.choise = nil
 	M.version = 0
-	last_ver = ""
+	last_raw = ""
 	last_in_match = nil
-	last_full_t = 0
 	next_sync_at = 0
 	last_glyph_cnt = -1
+	next_warn_at = 0
+	stats_attempts, next_stats_at = 0, 0
+	stats_seen = false
+	bridge_by_name = false
 	bridge_panel = nil
 	bridge_id = nil
-	bridge_js_ready = false
 end
 
 return M

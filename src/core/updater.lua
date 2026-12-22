@@ -42,7 +42,7 @@ end
 
 local function set_label(w, text)
 	if w ~= nil and type(w.ForceLocalization) == "function" then
-		pcall(w.ForceLocalization, w, text)
+		w:ForceLocalization(text)
 	end
 end
 
@@ -84,8 +84,8 @@ local function get_cheat_dir()
 	if not Engine or type(Engine.GetCheatDirectory) ~= "function" then
 		return ""
 	end
-	local ok, raw = pcall(Engine.GetCheatDirectory)
-	if not ok or type(raw) ~= "string" then
+	local raw = Engine.GetCheatDirectory()
+	if type(raw) ~= "string" then
 		return ""
 	end
 	return raw:gsub("[/\\]+$", "")
@@ -101,11 +101,11 @@ local function read_file(path)
 	if type(path) ~= "string" or path == "" or type(io) ~= "table" or type(io.open) ~= "function" then
 		return nil
 	end
-	local ok, f = pcall(io.open, path, "rb")
-	if not ok or f == nil then return nil end
-	local ok_r, data = pcall(f.read, f, "a")
+	local f = io.open(path, "rb")
+	if f == nil then return nil end
+	local data = f:read("a")
 	f:close()
-	if not ok_r or type(data) ~= "string" then return nil end
+	if type(data) ~= "string" then return nil end
 	return data
 end
 
@@ -113,9 +113,9 @@ local function write_file(path, text)
 	if type(path) ~= "string" or path == "" or type(io) ~= "table" or type(io.open) ~= "function" then
 		return false, "io.open unavailable"
 	end
-	local ok, f, oerr = pcall(io.open, path, "wb")
-	if not ok or f == nil then
-		return false, tostring(ok and oerr or f)
+	local f, oerr = io.open(path, "wb")
+	if f == nil then
+		return false, tostring(oerr)
 	end
 	local wok, werr = f:write(text)
 	f:close()
@@ -130,12 +130,12 @@ local function resolve_script_path()
 		return ST.script_path ~= false and ST.script_path or nil
 	end
 	if type(debug) == "table" and type(debug.getinfo) == "function" then
-		local ok_i, inf = pcall(debug.getinfo, 1, "S")
-		if ok_i and type(inf) == "table" and type(inf.source) == "string" then
+		local inf = debug.getinfo(1, "S")
+		if type(inf) == "table" and type(inf.source) == "string" then
 			local s = inf.source:match("^@%s*(.+%.lua)%s*$")
 			if s ~= nil and type(io) == "table" and type(io.open) == "function" then
-				local ok_f, f = pcall(io.open, s, "rb")
-				if ok_f and f ~= nil then
+				local f = io.open(s, "rb")
+				if f ~= nil then
 					f:close()
 					ST.script_path = s
 					return s
@@ -302,7 +302,7 @@ function M.tick()
 	if ST.reload_at > 0 and t >= ST.reload_at then
 		ST.reload_at = 0
 		if Engine and type(Engine.ReloadScriptSystem) == "function" then
-			pcall(Engine.ReloadScriptSystem)
+			Engine.ReloadScriptSystem()
 		end
 		return
 	end
@@ -420,11 +420,11 @@ local function download_and_install(target_ver, url, is_fallback)
 				log.info("script update tmp write failed", { path = tmp, err = tostring(werr) })
 				return
 			end
-			pcall(os.remove, path)
-			local okr, moved = pcall(os.rename, tmp, path)
-			if not okr or not moved then
+			os.remove(path)
+			local moved = os.rename(tmp, path)
+			if not moved then
 				local dwok, dwerr = write_file(path, body)
-				pcall(os.remove, tmp)
+				os.remove(tmp)
 				if not dwok then
 					set_script_status((is_ru() and "Ошибка записи: " or "Write error: ") .. tostring(dwerr))
 					log.info("script update write failed", { path = path, err = tostring(dwerr) })

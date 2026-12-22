@@ -102,6 +102,8 @@ M.v = {
 		scale = 100,
 	},
 	items = {
+		heal_master = true,
+		buff_master = true,
 		locket_en = true,
 		locket_charges = 8,
 		locket_low_hp = 20,
@@ -266,6 +268,14 @@ function M.multi_select_order(parent, tbl, field, key, items, expanded, tip_key,
 		tbl[field] = list
 		if on_change then on_change(list, this) end
 	end, true)
+	return w
+end
+
+function M.multi_select_raw(parent, key, items, expanded, tip_key, on_change)
+	local w = parent:MultiSelect(key, items, expanded ~= false)
+	loc.label(w, key)
+	if tip_key then loc.tip(w, tip_key) end
+	if on_change then w:SetCallback(on_change, true) end
 	return w
 end
 

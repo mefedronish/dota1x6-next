@@ -202,6 +202,7 @@ function F.ensure_pos(screen)
 		ST.x = sx >= 0 and sx or math.floor((screen.x - K.WIN_W) * 0.5)
 		ST.y = sy >= 0 and sy or math.floor((screen.y - K.WIN_H) * 0.5)
 	end
+	if ST.drag and Menu.Opened() then ST.drag = false end
 	if ST.drag then
 		local mx, my = Input.GetCursorPos()
 		ST.x = math.floor(mx - ST.dx + 0.5)
@@ -332,7 +333,7 @@ function F.chip_visible(cs, sp)
 	elseif mode == "bkb" then
 		return sp.bkb and k ~= "debuff"
 	elseif mode == "deb_del" then
-		return k == "debuff" or k == "delayed"
+		return sp.dispel and (k == "debuff" or k == "delayed")
 	end
 	return false
 end
@@ -764,6 +765,7 @@ end
 
 function M.on_key(data)
 	if data == nil then return true end
+	if Menu.Opened() then ST.drag = false; return true end
 	local hk = cfg.v.dodger.ui_key_code
 	local alt = cfg.v.dodger.ui_key_code_alt
 	if data.event == Enum.EKeyEvent.EKeyEvent_KEY_DOWN and hk ~= nil and hk ~= Enum.ButtonCode.KEY_NONE then

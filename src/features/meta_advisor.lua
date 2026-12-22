@@ -209,6 +209,7 @@ function F.load_pos(screen)
 		ST.x = sx >= 0 and sx or math.floor(screen.x - ST.win_w - 24)
 		ST.y = sy >= 0 and sy or 140
 	end
+	if ST.drag and Menu.Opened() then ST.drag = false end
 	if ST.drag then
 		local mx, my = Input.GetCursorPos()
 		ST.x = math.floor(mx - ST.dx + 0.5)
@@ -678,10 +679,7 @@ function F.add_pid_hero(enemy_by_pid, pid_team, lp, lt, pid, hname)
 end
 
 function F.has_pick_panel()
-	local ok_p, p = pcall(Panorama.GetPanelByName, "hero_pick", false)
-	if not ok_p or p == nil then return false end
-	local ok_v, valid = pcall(p.IsValid, p)
-	return ok_v and valid == true
+	return net.find_panel("hero_pick") ~= nil
 end
 
 function F.collect_state()
@@ -1482,6 +1480,7 @@ end
 
 function M.on_key(data)
 	if data == nil or not ST.visible then return true end
+	if Menu.Opened() then ST.drag = false; return true end
 	if Engine.GetUIState() ~= Enum.UIState.DOTA_GAME_UI_DOTA_INGAME then ST.drag = false; return true end
 	if data.key ~= Enum.ButtonCode.KEY_MOUSE1 then return true end
 

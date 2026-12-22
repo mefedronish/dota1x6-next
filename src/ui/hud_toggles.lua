@@ -1,4 +1,5 @@
 local cfg = use("core.cfg")
+local net = use("core.net")
 local ctx = use("core.ctx")
 local loc = use("core.loc")
 local store = use("core.store")
@@ -328,22 +329,22 @@ end
 
 local function get_cached_panel(key, name)
 	local p = ST[key]
-	if p ~= nil and p:IsValid() then
+	if net.is_panel_valid(p) then
 		return p
 	end
-	p = Panorama.GetPanelByName(name, false)
+	p = net.find_panel(name)
 	ST[key] = p
 	return p
 end
 
 local function get_cached_child(cache, key, root, name, fallback_global)
 	local p = cache[key]
-	if p ~= nil and p:IsValid() then
+	if net.is_panel_valid(p) then
 		return p
 	end
 	p = root ~= nil and root:FindChildTraverse(name) or nil
 	if p == nil and fallback_global then
-		p = Panorama.GetPanelByName(name, false)
+		p = net.find_panel(name)
 	end
 	cache[key] = p
 	return p

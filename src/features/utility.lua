@@ -287,22 +287,13 @@ function F.unit_disabled_basic(u)
 		or NPC.HasState(u, Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
 end
 
-function F.panel_valid(p)
-	if p == nil then return false end
-	local ok, v = pcall(p.IsValid, p)
-	return ok and v
-end
-
 function F.panel_visible_refresh(p)
-	if not F.panel_valid(p) then return false end
-	local ok_v, vis = pcall(p.IsVisible, p)
-	if not ok_v or not vis then return false end
-	local ok_c, has = pcall(p.HasClass, p, "ButtonStyle_refresh")
-	if ok_c and has == true then return true end
-	local sp = Panorama.GetPanelByName("ChoiseSmallPanel", false)
-	if F.panel_valid(sp) then
-		local ok_sv, svis = pcall(sp.IsVisible, sp)
-		if ok_sv and svis then return true end
+	if p == nil then return false end
+	if not p:IsVisible() then return false end
+	if p:HasClass("ButtonStyle_refresh") then return true end
+	local sp = net.find_panel("ChoiseSmallPanel")
+	if sp and sp:IsVisible() then
+		return true
 	end
 	return false
 end
@@ -949,7 +940,7 @@ function F.tick_sniper(ctx)
 	if ctx.now >= ST.next_sniper_check then
 		if net.data.choise ~= nil or ST.refresh_open or ST.ui_manual_open then
 			ST.next_sniper_check = ctx.now + 0.25
-			local rp = Panorama.GetPanelByName("refresh", false)
+			local rp = net.find_panel("refresh")
 			local is_open = rp ~= nil and F.panel_visible_refresh(rp)
 			if is_open and not ST.refresh_open then
 				ST.dismissed_refresh = false
@@ -1037,7 +1028,7 @@ function F.execute_reroll(now)
 		end
 	end
 
-	local rp = Panorama.GetPanelByName("refresh", false) or Panorama.GetPanelByName("Cards", false)
+	local rp = net.find_panel("refresh") or net.find_panel("Cards")
 	if net.send_custom("refresh_sphere", { global_choise = global_choise, after_legen = after_legen }, rp) then
 		ST.reroll_cd_until = now + 1.2
 		ST.refresh_open = false
@@ -1185,7 +1176,7 @@ function F.tick_gray_prio(ctx)
 	end
 	if match_idx == nil then return end
 
-	local pnl = Panorama.GetPanelByName("Cards", false) or Panorama.GetPanelByName("ChoiseSmallPanel", false)
+	local pnl = net.find_panel("Cards") or net.find_panel("ChoiseSmallPanel")
 	if net.send_custom("activate_choise", { chosen = match_idx, priority = 1 }, pnl) then
 		ST.last_choise_seq = ch.seq
 		ST.gray_cd_until = ctx.now + 1.0
@@ -1201,6 +1192,7 @@ function F.draw_sniper_ui()
 		ST.x = store.read_int(K.CFG_FILE, "sniper_x", math.floor(screen.x * 0.5 - K.WIN_W * 0.5))
 		ST.y = store.read_int(K.CFG_FILE, "sniper_y", 72)
 	end
+	if ST.drag and Menu.Opened() then ST.drag = false end
 	if ST.drag then
 		local mx, my = Input.GetCursorPos()
 		ST.x = mx - ST.dx
@@ -1393,6 +1385,7 @@ end
 
 function M.on_key(data)
 	if data == nil then return true end
+	if Menu.Opened() then ST.drag = false; return true end
 	if Engine.GetUIState() ~= Enum.UIState.DOTA_GAME_UI_DOTA_INGAME then return true end
 	local u = cfg.v.utility
 	if not u.enabled or not u.reroll then return true end
