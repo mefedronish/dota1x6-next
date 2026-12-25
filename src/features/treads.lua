@@ -88,6 +88,9 @@ local ST = {
 }
 
 local function reset_unit_state(u)
+	u.last_cast_ab = nil
+	u.last_cast_t = 0
+	u.deferred = nil
 	u.restore_at = 0
 	u.max_restore_at = 0
 	u.cast_ab = nil
@@ -150,12 +153,25 @@ local function safe_to_toggle(u, unit)
 	if unit == nil or not Entity.IsAlive(unit) then
 		return false
 	end
-	if NPC.IsChannellingAbility(unit)
-		or NPC.HasState(unit, Enum.ModifierState.MODIFIER_STATE_INVISIBLE)
+	if NPC.HasState(unit, Enum.ModifierState.MODIFIER_STATE_INVISIBLE)
 		or NPC.HasAnyModifier(unit, K.FADE_MODS) then
 		u.restore_at = 0
 		u.click2_at = 0
 		u.click2_pt = nil
+		u.expected_stat = nil
+		u.deferred = nil
+		return false
+	end
+	if NPC.IsChannellingAbility(unit) then
+		if u.restore_at > 0 and not u.deferred then
+			u.deferred = true
+			log.info("treads deferred", { unit = unit == ctx.me and "me" or "clone", saved = u.saved_stat })
+		end
+		if u.click2_at > 0 then
+			u.click2_at = 0
+			u.click2_pt = nil
+			u.expected_stat = nil
+		end
 		return false
 	end
 	local states = K.BLOCK_STATES
@@ -165,13 +181,14 @@ local function safe_to_toggle(u, unit)
 	return true
 end
 
-local function find_treads(u, unit, now)
+local function find_treads(u, unit, now, force)
 	if u.item ~= nil and (not Entity.IsAbility(u.item) or Ability.GetOwner(u.item) ~= unit or not Item.IsItemEnabled(u.item)) then
 		u.item = nil
 		u.kind = nil
+		u.next_scan_t = 0
 		reset_unit_state(u)
 	end
-	if u.item ~= nil and now < u.next_scan_t then
+	if (u.item ~= nil or not force) and now < u.next_scan_t then
 		return u.item
 	end
 	u.next_scan_t = now + 0.25
@@ -275,12 +292,12 @@ local function switch_now(u, unit, pt, want, now)
 	u.click2_pt = nil
 	issue_click(unit, pt)
 	if clicks == 2 then
-		u.click2_at = now + 0.030
+		u.click2_at = now + 0.034
 		u.click2_pt = pt
 	end
 
 	u.expected_stat = want
-	u.expected_until = now + (clicks == 2 and 0.30 or 0.22)
+	u.expected_until = now + math.max(clicks == 2 and 0.30 or 0.22, (ctx.ping or 0) * 2 + 0.10)
 	return true, cur, clicks
 end
 
@@ -325,8 +342,8 @@ local function handle_ability(unit, ab, now, is_staged)
 	local icfg = cfg.v.items
 	if not icfg.treads_en or ab == nil or not is_my_treads_unit(unit, ctx.me) then return 0 end
 	local u = get_unit_state(unit)
-	if u.last_cast_ab == ab and (now - u.last_cast_t) < 0.14 then return 0 end
-	local pt = find_treads(u, unit, now)
+	if u.last_cast_ab == ab and (now - u.last_cast_t) < 0.24 then return 0 end
+	local pt = find_treads(u, unit, now, true)
 	if pt == nil or ab == pt or vanilla_switcher_on(u) then return 0 end
 	if not Entity.IsAbility(pt) or not Item.IsItemEnabled(pt) or not safe_to_toggle(u, unit) then return 0 end
 
@@ -334,12 +351,7 @@ local function handle_ability(unit, ab, now, is_staged)
 	u.last_cast_t = now
 
 	local key = combat.normalize_name(Ability.GetName(ab))
-	if K.SKIP_CAST_KEYS[key] then
-		u.restore_at = 0
-		u.cast_ab = nil
-		u.verify_stat = nil
-		return 0
-	end
+	if K.SKIP_CAST_KEYS[key] then return 0 end
 	if Ability.IsPassive(ab, false) or (Ability.GetCooldown(ab) or 0) > 0 then return 0 end
 
 	local cur = effective_stat(u, unit, pt, now)
@@ -356,11 +368,23 @@ local function handle_ability(unit, ab, now, is_staged)
 			u.max_restore_at = math.max(u.max_restore_at, now + cp + ping + 0.85)
 			u.cast_ab = ab
 		end
-		return 0
+		return (is_staged and u.click2_at > 0) and 1 or 0
 	end
 
 	if u.restore_at == 0 then
-		u.saved_stat = cur
+		u.saved_stat = u.verify_stat or cur
+	end
+	if u.click2_at > 0 and u.click2_pt == pt and u.expected_stat ~= nil then
+		u.expected_stat = (u.expected_stat + 2) % 3
+		u.click2_at = 0
+		u.click2_pt = nil
+		if u.expected_stat == want then
+			u.cast_ab = ab
+			u.verify_stat = nil
+			u.restore_at = now + cp + ping + 0.16
+			u.max_restore_at = now + cp + ping + 0.85
+			return 0
+		end
 	end
 	local ok, from_stat, clicks = switch_now(u, unit, pt, want, now)
 	if ok then
@@ -390,7 +414,14 @@ end
 
 function M.on_order(data)
 	if not cfg.v.items.treads_en or data == nil then return true end
-	if data.identifier == "x6_treads" or not K.CAST_ORDERS[data.order] then return true end
+	if data.queue or data.identifier == "x6_treads" then return true end
+	if not K.CAST_ORDERS[data.order] then
+		if data.npc and (data.order == Enum.UnitOrder.DOTA_UNIT_ORDER_STOP or data.order == Enum.UnitOrder.DOTA_UNIT_ORDER_HOLD_POSITION)
+			and (not data.identifier or data.identifier == "") and orders.cancel_pending_cast(data.npc) then
+			log.info("treads staged cast cancelled", { unit = data.npc == ctx.me and "me" or "clone" })
+		end
+		return true
+	end
 	local unit = data.npc or ctx.me
 	if not is_my_treads_unit(unit, ctx.me) then return true end
 	local u = get_unit_state(unit)
@@ -404,7 +435,7 @@ function M.on_order(data)
 		or data.order == Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET_TREE) then
 		local base_rng = combat.cast_range(ab, 0)
 		if base_rng > 0 then
-			local max_rng = base_rng + (NPC.GetCastRangeBonus(unit) or 0) + 220
+			local max_rng = base_rng + (NPC.GetCastRangeBonus(unit) or 0) + 120
 			local ux, uy = Entity.GetAbsOriginXYZ(unit)
 			if data.target ~= nil and Entity.IsEntity(data.target) then
 				local tx, ty = Entity.GetAbsOriginXYZ(data.target)
@@ -423,7 +454,15 @@ local function tick_unit(u, unit, c, icfg)
 	local pt = find_treads(u, unit, now)
 	if pt == nil or vanilla_switcher_on(u) or not Item.IsItemEnabled(pt) or not safe_to_toggle(u, unit) then return end
 
-	if u.click2_at > 0 and now >= u.click2_at then
+	if u.click2_at > 0 then
+		if now < u.click2_at then return end
+		if now > u.click2_at + 0.22 then
+			u.click2_at = 0
+			u.click2_pt = nil
+			u.expected_stat = nil
+			log.info("treads expired second click", { kind = u.kind, saved = u.saved_stat })
+			return
+		end
 		local target_pt = u.click2_pt
 		u.click2_at = 0
 		u.click2_pt = nil
@@ -435,6 +474,7 @@ local function tick_unit(u, unit, c, icfg)
 	end
 
 	if orders.has_pending(unit) then return end
+	u.deferred = nil
 
 	local low_hp = icfg.treads_low_hp or 30
 	if low_hp > 0 then
@@ -461,10 +501,19 @@ local function tick_unit(u, unit, c, icfg)
 	end
 
 	if u.restore_at > 0 then
-		if u.cast_ab ~= nil and Entity.IsAbility(u.cast_ab) and Ability.IsInAbilityPhase(u.cast_ab) and now < u.max_restore_at then
+		local ab_cd = (u.cast_ab ~= nil and Entity.IsAbility(u.cast_ab)) and (Ability.GetCooldown(u.cast_ab) or 0) or 0
+		if u.cast_ab ~= nil and Entity.IsAbility(u.cast_ab) and Ability.IsInAbilityPhase(u.cast_ab) then
 			return
 		end
-		if now >= u.restore_at and now >= u.expected_until then
+		local cast_done = ab_cd > 0 and now >= u.expected_until
+		if cast_done or (now >= u.restore_at and now >= u.expected_until) then
+			local real = read_real_stat(u, unit, pt)
+			if real == nil then
+				if now < u.max_restore_at + 1.0 then return end
+				log.info("treads restore unavailable", { kind = u.kind, saved = u.saved_stat })
+				reset_unit_state(u)
+				return
+			end
 			u.restore_at = 0
 			u.max_restore_at = 0
 			u.cast_ab = nil
@@ -521,10 +570,13 @@ end
 
 function M.on_update(c)
 	local icfg = cfg.v.items
-	if not icfg.treads_en or not c.in_game or not c.me_alive or c.me == nil then return end
+	if not icfg.treads_en or not c.in_game or c.me == nil then
+		if next(ST.units) then ST.units = {} end
+		return
+	end
 
 	local me = c.me
-	get_unit_state(me)
+	if c.me_alive then get_unit_state(me) end
 
 	local allies = c.allies
 	if allies ~= nil then
@@ -539,17 +591,20 @@ function M.on_update(c)
 	for idx, u in pairs(ST.units) do
 		local unit = u.unit
 		if unit == nil or not Entity.IsEntity(unit) or not Entity.IsAlive(unit) then
-			if unit ~= me then
-				ST.units[idx] = nil
-			end
+			ST.units[idx] = nil
 		else
 			tick_unit(u, unit, c, icfg)
 		end
 	end
 end
 
+local function waiting_click(unit)
+	local u = ST.units[Entity.GetIndex(unit)]
+	return u ~= nil and u.unit == unit and u.click2_at > 0
+end
+
 function M.init()
-	orders.set_pre_cast(M.before_cast)
+	orders.set_pre_cast(M.before_cast, waiting_click)
 end
 
 function M.on_game_end()

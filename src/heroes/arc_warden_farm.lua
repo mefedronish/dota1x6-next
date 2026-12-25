@@ -130,6 +130,8 @@ function M.on_combo_active(hcfg)
 	ST.target = nil
 	ST.away_pos = nil
 	ST.rune = nil
+	ST.fight = nil
+	ST.anchor = nil
 	ST.empty_since = 0
 end
 
@@ -138,7 +140,13 @@ function M.get_hud_state(hcfg, now)
 	hud_state.threat_name = nil
 	hud_state.ill_count = ST.ill_count
 	local th = ST.enemy_threat
-	if th ~= nil and now <= th.until_t then
+	if ST.fight ~= nil and Entity.IsEntity(ST.fight) then
+		hud_state.phase = "attack"
+		local nm = NPC.GetUnitName(ST.fight)
+		if nm ~= nil then
+			hud_state.threat_name = nm:gsub("^npc_dota_hero_", ""):gsub("_", " ")
+		end
+	elseif th ~= nil and now <= th.until_t then
 		hud_state.phase = "attack"
 		if th.enemy ~= nil and Entity.IsEntity(th.enemy) then
 			local nm = NPC.GetUnitName(th.enemy)
@@ -217,6 +225,8 @@ function M.on_clone_hurt(clone, data, now)
 end
 
 function M.on_manual_order(now)
+	ST.fight = nil
+	ST.anchor = nil
 	ST.camp_idx = nil
 	ST.target = nil
 	ST.phase = "idle"
@@ -288,9 +298,9 @@ local function cast_item_self_or_no(clone, it, now, tag, prio)
 	local beh = Ability.GetBehavior(it, false) or 0
 	local cp = Ability.GetCastPoint(it, true) or 0
 	local ok
-	if (beh & K.AB_UNIT) ~= 0 then
+	if (beh & K.AB_UNIT) ~= 0 and ((Ability.GetTargetTeam(it, false) or 0) & Enum.TargetTeam.DOTA_UNIT_TARGET_TEAM_FRIENDLY) ~= 0 then
 		ok = orders.cast_target(clone, it, clone, prio, cp + 0.08, 0.08, false, tag)
-	else
+	elseif (beh & K.AB_NO_TARGET) ~= 0 then
 		ok = orders.cast_no_target(clone, it, prio, cp + 0.08, 0.08, false, tag)
 	end
 	if ok then
@@ -444,8 +454,23 @@ local function try_bounty_rune(clone, ctx, hcfg, mana)
 	return true
 end
 
+local function is_valid_creep_target(c)
+	return c ~= nil and Entity.IsEntity(c) and Entity.IsAlive(c) and not Entity.IsDormant(c)
+		and not NPC.HasState(c, Enum.ModifierState.MODIFIER_STATE_INVULNERABLE)
+		and not NPC.HasState(c, Enum.ModifierState.MODIFIER_STATE_UNTARGETABLE)
+		and not NPC.HasState(c, Enum.ModifierState.MODIFIER_STATE_MAGIC_IMMUNE)
+end
+
+local function is_legendary_flux(me, clone, ab_q)
+	local beh = Ability.GetBehavior(ab_q, false) or 0
+	if (beh & K.AB_POINT) ~= 0 then return true end
+	if me ~= nil and combat.has_talent(me, "modifier_arc_warden_flux_7") then return true end
+	if clone ~= nil and combat.has_talent(clone, "modifier_arc_warden_flux_7") then return true end
+	return false
+end
+
 local function try_camp_items(clone, creeps, center, fattest, ctx, hcfg, mana)
-	if not hcfg.clone_farm_items or #creeps == 0 then return false end
+	if not hcfg.clone_farm_items or #creeps == 0 or not combat.can_cast_items(clone) then return false end
 	local now = ctx.now
 	if now < ST.cast_t then return false end
 	local origin = Entity.GetAbsOrigin(clone)
@@ -457,7 +482,7 @@ local function try_camp_items(clone, creeps, center, fattest, ctx, hcfg, mana)
 		local m_tgt, m_hp = nil, -1
 		for i = 1, #creeps do
 			local c = creeps[i]
-			if not NPC.IsAncient(c) and combat.unit_dist(clone, c) <= m_rng then
+			if is_valid_creep_target(c) and not NPC.IsAncient(c) and not NPC.IsRoshan(c) and combat.unit_dist(clone, c) <= m_rng then
 				local hp = Entity.GetMaxHealth(c) or 0
 				if hp > m_hp then
 					m_tgt, m_hp = c, hp
@@ -479,17 +504,19 @@ local function try_camp_items(clone, creeps, center, fattest, ctx, hcfg, mana)
 		local best, best_n = nil, 0
 		for i = 1, #creeps do
 			local c = creeps[i]
-			local cp = Entity.GetAbsOrigin(c)
-			if combat.dist2d(origin.x, origin.y, cp.x, cp.y) <= d_rng then
-				local cnt = 0
-				for j = 1, #creeps do
-					local op = Entity.GetAbsOrigin(creeps[j])
-					if combat.dist2d(cp.x, cp.y, op.x, op.y) <= K.DAGON_RADIUS then
-						cnt = cnt + 1
+			if is_valid_creep_target(c) then
+				local cp = Entity.GetAbsOrigin(c)
+				if combat.dist2d(origin.x, origin.y, cp.x, cp.y) <= d_rng then
+					local cnt = 0
+					for j = 1, #creeps do
+						local op = Entity.GetAbsOrigin(creeps[j])
+						if combat.dist2d(cp.x, cp.y, op.x, op.y) <= K.DAGON_RADIUS then
+							cnt = cnt + 1
+						end
 					end
-				end
-				if cnt > best_n then
-					best, best_n = c, cnt
+					if cnt > best_n then
+						best, best_n = c, cnt
+					end
 				end
 			end
 		end
@@ -514,7 +541,7 @@ local function try_camp_items(clone, creeps, center, fattest, ctx, hcfg, mana)
 	end
 
 	local pt_it, pt_key = find_item_key(clone, PT_FARM_KEYS, mana, hcfg)
-	if pt_it ~= nil then
+	if pt_it ~= nil and ((Ability.GetBehavior(pt_it, false) or 0) & K.AB_POINT) ~= 0 then
 		local rng = combat.cast_range(pt_it, 600) + bonus
 		if combat.dist2d(origin.x, origin.y, center.x, center.y) <= rng then
 			if orders.cast_position(clone, pt_it, center, orders.PRIO.FARM, 0.18, 0.10, false, "x6_awf_pit") then
@@ -530,8 +557,8 @@ local function try_camp_items(clone, creeps, center, fattest, ctx, hcfg, mana)
 	return false
 end
 
-local function try_camp_spells(clone, creeps, center, fattest, near_dist, ctx, hcfg, mana)
-	if not hcfg.clone_farm_spells or #creeps == 0 then return false end
+local function try_camp_spells(me, clone, creeps, center, fattest, near_dist, ctx, hcfg, mana)
+	if not hcfg.clone_farm_spells or #creeps == 0 or not combat.can_cast_spells(clone) then return false end
 	local now = ctx.now
 	if now < ST.cast_t then return false end
 	local origin = Entity.GetAbsOrigin(clone)
@@ -583,14 +610,13 @@ local function try_camp_spells(clone, creeps, center, fattest, near_dist, ctx, h
 		local q_rng = combat.cast_range(ab_q, 600) + bonus + 50
 		local cp = Ability.GetCastPoint(ab_q, true) or 0.3
 		local ok = false
-		if (beh & K.AB_UNIT) ~= 0 then
-			if combat.unit_dist(clone, fattest) <= q_rng then
-				ok = orders.cast_target(clone, ab_q, fattest, orders.PRIO.FARM, cp + 0.08, 0.08, false, "x6_awf_q")
-			end
-		elseif (beh & K.AB_POINT) ~= 0 then
-			if combat.dist2d(origin.x, origin.y, center.x, center.y) <= q_rng then
+		if is_legendary_flux(me, clone, ab_q) then
+			if combat.dist2d(origin.x, origin.y, center.x, center.y) <= q_rng - 40 then
 				ok = orders.cast_position(clone, ab_q, center, orders.PRIO.FARM, cp + 0.08, 0.08, false, "x6_awf_q")
 			end
+		elseif (beh & K.AB_UNIT) ~= 0 and is_valid_creep_target(fattest) and combat.unit_dist(clone, fattest) <= q_rng
+			and not NPC.HasModifier(fattest, "modifier_arc_warden_flux_custom_legendary") then
+			ok = orders.cast_target(clone, ab_q, fattest, orders.PRIO.FARM, cp + 0.08, 0.08, false, "x6_awf_q")
 		end
 		if ok then
 			combat.guard_cast(clone, ab_q, now, 0.25)
@@ -751,11 +777,101 @@ local function collect_camp_creeps(clone, camp)
 	return creeps
 end
 
+function M.sync_clone(clone, now)
+	if clone == nil then
+		ST.owner = nil
+		ST.camp_idx = nil
+		ST.target = nil
+		ST.phase = "idle"
+		ST.away_pos = nil
+		ST.rune = nil
+		ST.fight = nil
+		ST.anchor = nil
+		ST.last_pos = nil
+		ST.recheck_camp_t = 0
+		return
+	end
+	if ST.owner ~= clone then
+		local down = ST.prev_key
+		local av_pos, av_until = ST.avoid_pos, ST.avoid_until
+		M.reset()
+		ST.owner = clone
+		ST.prev_key = down
+		if av_pos ~= nil and av_until ~= nil and (now or 0) < av_until then
+			ST.avoid_pos = av_pos
+			ST.avoid_until = av_until
+		end
+		ST.last_pos = Entity.GetAbsOrigin(clone)
+		return
+	end
+	local origin = Entity.GetAbsOrigin(clone)
+	if ST.last_pos ~= nil and combat.dist2d(origin.x, origin.y, ST.last_pos.x, ST.last_pos.y) > 900 then
+		ST.camp_idx = nil
+		ST.target = nil
+		ST.phase = "idle"
+		ST.away_pos = nil
+		ST.recheck_camp_t = 0
+	end
+	ST.last_pos = origin
+end
+
+function M.fight_target(clone, ctx, hcfg)
+	if not hcfg.clone_farm_fight then
+		if ST.fight ~= nil then
+			ST.fight = nil
+			ST.anchor = nil
+		end
+		return nil
+	end
+	local now = ctx.now
+	if now < ST.manual_until or now < ST.channel_until then return nil end
+	local allowed = hcfg.clone_farm_enemies
+	if now >= (ST.next_enemy or 0) or (ST.fight ~= nil and (not Entity.IsEntity(ST.fight)
+		or (allowed ~= nil and allowed[NPC.GetUnitName(ST.fight)] == false)
+		or not NPC.IsVisible(ST.fight) or not combat.is_valid_target(ST.fight))) then
+		local best, best_d = nil, 900
+		for i = 1, #ctx.enemies do
+			local enemy = ctx.enemies[i]
+			local uname = NPC.GetUnitName(enemy)
+			if (allowed == nil or allowed[uname] ~= false)
+				and NPC.IsVisible(enemy) and combat.is_valid_target(enemy)
+				and not NPC.HasState(enemy, Enum.ModifierState.MODIFIER_STATE_UNTARGETABLE)
+				and not NPC.HasState(enemy, Enum.ModifierState.MODIFIER_STATE_UNTARGETABLE_ENEMY) then
+				local ex, ey = Entity.GetAbsOriginXYZ(enemy)
+				local dist = combat.unit_dist(clone, enemy)
+				if dist <= best_d and (ST.anchor == nil or combat.dist2d(ST.anchor.x, ST.anchor.y, ex, ey) <= 1200) then
+					best = enemy
+					best_d = dist
+					if best == ST.fight then break end
+				end
+			end
+		end
+		local ended = (ST.fight ~= nil and best == nil)
+		if (best ~= nil and ST.fight == nil) or ended then
+			if ended then orders.cancel_pending_cast(clone) end
+			ST.target = nil
+			ST.camp_idx = nil
+			ST.rune = nil
+			ST.away_pos = nil
+			ST.phase = "idle"
+			ST.empty_since = 0
+			ST.enemy_threat = nil
+			ST.ill_tick = 0
+			ST.wait_until = 0
+			ST.pull_at = 0
+		end
+		if best ~= nil then ST.enemy_threat = nil end
+		ST.fight = best
+		ST.anchor = best ~= nil and (ST.anchor or Entity.GetAbsOrigin(clone)) or nil
+		ST.next_enemy = now + (ended and 1.0 or 0.15)
+	end
+	return ST.fight
+end
+
 function M.tick(me, clone, ctx, hcfg)
 	if clone == nil or me == nil then return false end
 	local now = ctx.now
 	if combat.is_combo_active(now) then
-		M.on_combo_active(hcfg)
 		return false
 	end
 
@@ -854,6 +970,23 @@ function M.tick(me, clone, ctx, hcfg)
 		ST.phase = ST.camp_idx ~= nil and "travel" or "idle"
 		ST.target = nil
 		ST.empty_since = 0
+		ST.recheck_camp_t = now + 1.0
+	elseif ST.phase == "travel" and now >= (ST.recheck_camp_t or 0) then
+		ST.recheck_camp_t = now + 1.0
+		local cur_camp = camps[ST.camp_idx]
+		local best_idx, _, best_d = farm_core.pick_camp(origin, now, {
+			tiers = hcfg.clone_farm_tiers,
+			avoid_pos = ST.avoid_pos,
+			avoid_until = ST.avoid_until,
+			avoid_r = K.AVOID_R,
+			claims = ST.ill_claims,
+		})
+		if best_idx ~= nil and best_idx ~= ST.camp_idx and cur_camp ~= nil
+			and best_d + 350 < combat.dist2d(origin.x, origin.y, cur_camp.x, cur_camp.y) then
+			ST.camp_idx = best_idx
+			ST.target = nil
+			ST.empty_since = 0
+		end
 	end
 
 	if ST.camp_idx == nil then
@@ -957,12 +1090,18 @@ function M.tick(me, clone, ctx, hcfg)
 	end
 
 	if try_camp_items(clone, creeps, center, fattest, ctx, hcfg, mana) then return false end
-	if try_camp_spells(clone, creeps, center, fattest, near_dist, ctx, hcfg, mana) then return false end
+	if try_camp_spells(me, clone, creeps, center, fattest, near_dist, ctx, hcfg, mana) then return false end
 	step_attack_kite(me, clone, creeps, ctx, hcfg)
 	return false
 end
 
 function M.reset()
+	ST.owner = nil
+	ST.fight = nil
+	ST.anchor = nil
+	ST.next_enemy = 0
+	ST.last_pos = nil
+	ST.recheck_camp_t = 0
 	ST.prev_key = false
 	ST.next_tick = 0
 	ST.order_t = 0

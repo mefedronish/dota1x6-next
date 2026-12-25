@@ -234,7 +234,13 @@ function F.scan_tools(me, now)
 					slot.range = Ability.GetCastRange(it) or 0
 				end
 				local bspec = K.BREAK_ITEMS[key]
-				if bspec ~= nil and (not bspec.need_charges or (Ability.GetCurrentCharges(it) or 0) > 0) then
+				local raw_it = Ability.GetName(it)
+				if bspec ~= nil and (key == "spirit_vessel" or key == "essence_distiller")
+					and ((Ability.GetBehavior(it, false) or 0) & Enum.AbilityBehavior.DOTA_ABILITY_BEHAVIOR_UNIT_TARGET) == 0 then
+					bspec = nil
+				end
+				local need_ch = bspec ~= nil and bspec.need_charges and raw_it ~= "item_urn_of_shadows_custom"
+				if bspec ~= nil and (not need_ch or (Ability.GetCurrentCharges(it) or 0) > 0) then
 					n_brk = n_brk + 1
 					local slot = brk[n_brk]
 					if slot == nil then slot = {}; brk[n_brk] = slot end

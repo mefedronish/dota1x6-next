@@ -245,6 +245,8 @@ local function build_dodger(v, api)
 	deps[#deps + 1] = cfg.switch(g_main, v.dodger, "dodge_aoe", "x6_dg_aoe", true, "\u{f1ce}", "x6_dg_aoe_tip")
 	deps[#deps + 1] = cfg.switch(g_main, v.dodger, "dodge_linear", "x6_dg_linear", true, "\u{f061}", "x6_dg_linear_tip")
 	deps[#deps + 1] = cfg.switch(g_main, v.dodger, "auto_dispel", "x6_dg_dispel", true, "\u{f2f1}", "x6_dg_dispel_tip")
+	deps[#deps + 1] = cfg.switch(g_main, v.dodger, "creep_dispel", "x6_dg_creep_dispel", false, "\u{f2f1}", "x6_dg_creep_dispel_tip")
+	deps[#deps + 1] = cfg.switch(g_main, v.dodger, "creep_dodge", "x6_dg_creep_dodge", false, "\u{f554}", "x6_dg_creep_dodge_tip")
 	deps[#deps + 1] = cfg.switch(g_tools, v.dodger, "items", "x6_dg_items", true, "\u{f0b1}")
 	deps[#deps + 1] = cfg.switch(g_tools, v.dodger, "spells", "x6_dg_spells", true, "\u{f0d0}")
 	deps[#deps + 1] = cfg.switch(g_tools, v.dodger, "use_bkb", "x6_dg_bkb", true, "\u{f132}", "x6_dg_bkb_tip")
@@ -328,6 +330,7 @@ local function build_utility(v, api)
 	midas_deps[#midas_deps + 1] = cfg.slider(g_midas, v.utility, "midas_min_blue", "x6_ut_midas_min_blue", 2, 15, 6, "%d", "\u{f51e}", "x6_ut_midas_min_blue_tip")
 	midas_deps[#midas_deps + 1] = cfg.switch(g_midas, v.utility, "midas_keep_invis", "x6_ut_midas_invis", true, "\u{f070}")
 
+	deps[#deps + 1] = cfg.switch(g_main, v.utility, "gadget_refresh", "x6_ut_gadget", false, "\u{f0e7}", "x6_ut_gadget_tip")
 	local w_dust = cfg.switch(g_main, v.utility, "dust", "x6_ut_dust", true, "\u{f06e}", "x6_ut_dust_tip", sync)
 	deps[#deps + 1] = w_dust
 	local g_dust = cfg.gear(w_dust, "x6_ut_dust_gear")
@@ -338,7 +341,7 @@ local function build_utility(v, api)
 	deps[#deps + 1] = w_orbs
 	local g_orbs = cfg.gear(w_orbs, "x6_ut_orbs_gear")
 	orbs_deps[#orbs_deps + 1] = cfg.slider(g_orbs, v.utility, "orbs_delay", "x6_ut_orbs_delay", 0, 30, 2, "%d s", "\u{f2f2}", "x6_ut_orbs_delay_tip")
-	orbs_deps[#orbs_deps + 1] = cfg.switch(g_orbs, v.utility, "orbs_deliver", "x6_ut_orbs_deliver", false, "\u{f48b}", "x6_ut_orbs_deliver_tip")
+	orbs_deps[#orbs_deps + 1] = cfg.switch(g_orbs, v.utility, "orbs_deliver", "x6_ut_orbs_deliver", true, "\u{f48b}", "x6_ut_orbs_deliver_tip")
 
 	local w_treas = cfg.switch(g_main, v.utility, "treasure", "x6_ut_treasure", true, "\u{f5b8}", "x6_ut_treasure_tip", sync)
 	deps[#deps + 1] = w_treas

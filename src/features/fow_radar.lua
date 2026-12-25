@@ -701,6 +701,8 @@ local function clear_all()
 	ST.next_ward_scan = 0
 	ST.next_act_scan = 0
 	ST.ward_state = {}
+	ST.deleted_wards = {}
+	ST.ward_click = false
 	ST.act_state = {}
 	ST.voice_alerts = {}
 	ST.bounty_alert = nil
@@ -734,44 +736,57 @@ local function scan_match_enemies(now)
 
 	local has = false
 	local my_team = ctx.me_team
-	local hero_by_unit = {}
 
 	local heroes = ctx.all_heroes
 	for i = 1, #heroes do
 		local h = heroes[i]
-		if h ~= nil and not NPC.IsIllusion(h) then
+		if h ~= nil and Entity.IsEntity(h) and not ctx.is_mk_soldier(h) and not NPC.IsIllusion(h) then
 			local team = Entity.GetTeamNum(h)
-			if team ~= nil and team >= 2 and (my_team < 0 or team ~= my_team) then
-				eh_n = eh_n + 1
-				eheroes[eh_n] = h
+			if my_team >= 2 and team ~= nil and team >= 2 and team ~= my_team then
 				local uname = NPC.GetUnitName(h)
 				if type(uname) == "string" and uname ~= "" then
 					map[uname] = true
-					hero_by_unit[uname] = h
 					has = true
+					eh_n = eh_n + 1
+					eheroes[eh_n] = h
 				end
 			end
 		end
 	end
 	for i = eh_n + 1, #eheroes do eheroes[i] = nil end
 
-	local players_heroes = net.data.players_heroes
 	local players = Players.GetAll()
 	for i = 1, #players do
 		local p = players[i]
 		if p ~= nil then
 			local pid = Player.GetPlayerID(p)
-			local team = Entity.GetTeamNum(p)
-			if pid ~= nil and pid >= 0 and team ~= nil and team >= 2 and (my_team < 0 or team ~= my_team) then
-				local ph = players_heroes[tostring(pid)]
-				local uname = (type(ph) == "table" and type(ph.hero) == "string") and ph.hero or nil
-				if uname ~= nil and uname ~= "" then
+			local h = Player.GetAssignedHero(p)
+			local pt = Entity.GetTeamNum(p)
+			if pid ~= nil and pid >= 0 and pid ~= ctx.me_pid
+				and h ~= nil and Entity.IsEntity(h) and ctx.me ~= nil
+				and not ctx.is_mk_soldier(h) and not NPC.IsIllusion(h)
+				and pt ~= nil and pt >= 2 and my_team >= 2 and pt ~= my_team
+				and Entity.GetTeamNum(h) == pt and not Entity.IsSameTeam(h, ctx.me)
+				and Hero.GetPlayerID(h) == pid then
+				local uname = NPC.GetUnitName(h)
+				if type(uname) == "string" and uname ~= "" then
 					map[uname] = true
 					has = true
+					ST.enemy_by_pid[pid] = { unit = uname, hero = h }
 				end
-				ST.enemy_by_pid[pid] = { unit = uname, hero = uname and hero_by_unit[uname] or nil }
 			end
 		end
+	end
+
+	for pid, st in pairs(ST.act_state) do
+		local info = ST.enemy_by_pid[pid]
+		if info == nil or info.unit ~= st.unit then
+			ST.act_state[pid] = nil
+		end
+	end
+	local alert = ST.bounty_alert
+	if alert ~= nil and (ST.enemy_by_pid[alert.pid] == nil or ST.enemy_by_pid[alert.pid].unit ~= alert.unit) then
+		ST.bounty_alert = nil
 	end
 
 	ST.has_match_enemies = has
@@ -1138,6 +1153,7 @@ function M.on_particle_create(data)
 	local explicit_hero = nil
 	local ent = data.entity
 	if ent ~= nil and Entity.IsEntity(ent) then
+		if Entity.IsHero(ent) and ctx.is_mk_soldier(ent) then return end
 		local solo_dbg = cfg.v.core.debug and not ST.has_match_enemies
 		if ctx.me ~= nil and not solo_dbg and Entity.IsSameTeam(ent, ctx.me) then
 			return
@@ -1192,6 +1208,12 @@ function M.on_particle_update_entity(data)
 	local cp = data.controlPoint
 	local ent = data.entity
 	local solo_dbg = cfg.v.core.debug and not ST.has_match_enemies
+
+	if ent ~= nil and Entity.IsEntity(ent) and Entity.IsHero(ent) and ctx.is_mk_soldier(ent) then
+		if rec.marker ~= nil then remove_marker(rec.marker) end
+		pop_watch(data.index)
+		return
+	end
 
 	if cp == 3 and rec.spec.watch_cp3_caster then
 		if ent ~= nil and Entity.IsEntity(ent) then
@@ -1255,12 +1277,30 @@ function M.on_particle_destroy(data)
 	m.countdown_end = 0
 end
 
+local function is_ward_suppressed(kind, x, y, now)
+	local del = ST.deleted_wards
+	if del == nil then return false end
+	local i = 1
+	while i <= #del do
+		local d = del[i]
+		if now >= d.until_t then
+			del[i] = del[#del]
+			del[#del] = nil
+		elseif d.kind == kind and dist2d_sq(d.x, d.y, x, y) <= 48400 then
+			return true
+		else
+			i = i + 1
+		end
+	end
+	return false
+end
+
 local function add_ward(kind, x, y, z, hero_unit, ttl, radius, is_zone, now)
+	if is_ward_suppressed(kind, x, y, now) then return end
 	local wards = ST.wards
 	for i = 1, #wards do
 		local w = wards[i]
-		if w.kind == kind and dist2d_sq(w.x, w.y, x, y) <= 40000 then
-			w.expire_t = now + ttl
+		if w.kind == kind and w.hero_unit == hero_unit and dist2d_sq(w.x, w.y, x, y) <= 40000 then
 			return
 		end
 	end
@@ -1281,101 +1321,108 @@ local function add_ward(kind, x, y, z, hero_unit, ttl, radius, is_zone, now)
 	}
 end
 
+local function check_charge(s, h, kind, name, now)
+	local mod = NPC.GetModifier(h, name)
+	local count = mod ~= nil and Modifier.GetStackCount(mod) or nil
+	if count == nil or s.count == nil or (now - s.since) < 0.55 or count ~= s.count - 1 then
+		if count == nil or s.count == nil then s.since = now end
+		s.count = count
+		s.pending = nil
+		return
+	end
+	if s.pending == nil then
+		s.pending = now
+		local x, y, z = Entity.GetAbsOriginXYZ(h)
+		local fwd = Entity.GetRotation(h):GetForward():Normalized():Scaled(320)
+		s.x = x + fwd.x
+		s.y = y + fwd.y
+		s.z = z
+	elseif (now - s.pending) >= 0.35 then
+		s.count = count
+		s.pending = nil
+		add_ward(kind, s.x, s.y, s.z, NPC.GetUnitName(h), kind == "obs" and 360 or 480, kind == "sen" and 700 or 0, false, now)
+	end
+end
+
+function M.on_key(data)
+	if data == nil or data.key ~= Enum.ButtonCode.KEY_MOUSE1 then return true end
+	if data.event == Enum.EKeyEvent.EKeyEvent_KEY_UP and ST.ward_click then
+		ST.ward_click = false
+		return false
+	end
+	local fc = cfg.v.fow
+	if #ST.wards == 0 or not fc.enabled or not fc.wards or not ctx.in_game
+		or data.event ~= Enum.EKeyEvent.EKeyEvent_KEY_DOWN
+		or not (Input.IsKeyDown(Enum.ButtonCode.KEY_LALT) or Input.IsKeyDown(Enum.ButtonCode.KEY_RALT))
+		or Engine.GetUIState() ~= Enum.UIState.DOTA_GAME_UI_DOTA_INGAME
+		or Menu.Opened() or Input.IsInputCaptured() then
+		return true
+	end
+	local mm = MiniMap.IsCursorOnMinimap()
+	if (mm and not fc.minimap) or (not mm and not fc.world) then return true end
+	local pos = mm and MiniMap.GetMousePosInWorld() or nil
+	local x, y = Input.GetCursorPos()
+	local now = get_now()
+	local best, best_d = nil, mm and (750 * 750) or (20 * 20)
+	for i = #ST.wards, 1, -1 do
+		local w = ST.wards[i]
+		if mm and pos ~= nil then
+			local d = dist2d_sq(w.x, w.y, pos.x, pos.y)
+			if d < best_d then
+				best = i
+				best_d = d
+			end
+		elseif not mm and x ~= nil and y ~= nil then
+			if w.bx0 ~= nil and (now - (w.drawn_t or 0)) < 0.5
+				and x >= w.bx0 and x <= w.bx1 and y >= w.by0 and y <= w.by1 then
+				best = i
+				best_d = 0
+				break
+			end
+			local sp, vis = Render.WorldToScreen(w.pos)
+			if vis then
+				local d = dist2d_sq(x, y, sp.x, sp.y)
+				if d < best_d then
+					best = i
+					best_d = d
+				end
+			end
+		end
+	end
+	if best ~= nil then
+		local rem_w = ST.wards[best]
+		ST.deleted_wards = ST.deleted_wards or {}
+		ST.deleted_wards[#ST.deleted_wards + 1] = {
+			kind = rem_w.kind,
+			x = rem_w.x,
+			y = rem_w.y,
+			until_t = now + 6.0,
+		}
+		table.remove(ST.wards, best)
+		ST.ward_click = true
+		return false
+	end
+	return true
+end
+
 local function update_wards(now)
 	ST.next_ward_scan = now + 0.25
 	local enemies = ST.enemy_heroes
 	for i = 1, #enemies do
 		local h = enemies[i]
-		if h ~= nil and Entity.IsAlive(h) then
+		if h ~= nil and Entity.IsEntity(h) then
 			local idx = Entity.GetIndex(h)
-			local st = ST.ward_state[idx]
-			local dormant = Entity.IsDormant(h)
-			if dormant then
-				if st ~= nil then
-					st.vis_since = 0
-					st.pend_obs_t = 0
-					st.pend_sen_t = 0
-				end
+			if not Entity.IsAlive(h) or Entity.IsDormant(h) then
+				ST.ward_state[idx] = nil
 			else
-				local m_obs = NPC.GetModifier(h, "modifier_item_custom_observer_ward_charges")
-				local m_sen = NPC.GetModifier(h, "modifier_item_custom_sentry_ward_charges")
-				if m_obs ~= nil or m_sen ~= nil then
-					local obs = m_obs ~= nil and Modifier.GetStackCount(m_obs) or nil
-					local sen = m_sen ~= nil and Modifier.GetStackCount(m_sen) or nil
-					local ex, ey, ez = Entity.GetAbsOriginXYZ(h)
-					local uname = NPC.GetUnitName(h)
-
-					if st == nil then
-						st = {
-							obs = obs, sen = sen,
-							last_vis = now, vis_since = now,
-							last_x = ex, last_y = ey, last_z = ez,
-							unit = uname,
-							pend_obs = nil, pend_obs_t = 0,
-							pend_sen = nil, pend_sen_t = 0,
-						}
-						ST.ward_state[idx] = st
-					else
-						if st.vis_since == 0 then st.vis_since = now end
-						local vis_dur = now - st.vis_since
-						local gap = now - st.last_vis
-						local moved_d = math.sqrt(dist2d_sq(ex, ey, st.last_x, st.last_y))
-
-						if vis_dur >= 0.55 then
-							local obs_drop = (obs ~= nil and st.obs ~= nil and (st.obs - obs) == 1)
-							local sen_drop = (sen ~= nil and st.sen ~= nil and (st.sen - sen) == 1)
-
-							if obs_drop then
-								if st.pend_obs_t == 0 or st.pend_obs ~= obs then
-									st.pend_obs = obs
-									st.pend_obs_t = now
-								elseif (now - st.pend_obs_t) >= 0.35 then
-									if gap <= 1.2 then
-										local fwd = Entity.GetRotation(h):GetForward():Normalized():Scaled(320)
-										add_ward("obs", ex + fwd.x, ey + fwd.y, ez, uname, 360, 0, false, now)
-									elseif gap <= 45.0 and moved_d < 2200 then
-										add_ward("obs", st.last_x, st.last_y, st.last_z, uname, 360 - gap * 0.5, 0, true, now)
-									end
-									st.obs = obs
-									st.pend_obs_t = 0
-								end
-							else
-								st.pend_obs_t = 0
-								if obs ~= nil then st.obs = obs end
-							end
-
-							if sen_drop then
-								if st.pend_sen_t == 0 or st.pend_sen ~= sen then
-									st.pend_sen = sen
-									st.pend_sen_t = now
-								elseif (now - st.pend_sen_t) >= 0.35 then
-									if gap <= 1.2 then
-										local fwd = Entity.GetRotation(h):GetForward():Normalized():Scaled(320)
-										add_ward("sen", ex + fwd.x, ey + fwd.y, ez, uname, 480, 700, false, now)
-									elseif gap <= 45.0 and moved_d < 2200 then
-										add_ward("sen", st.last_x, st.last_y, st.last_z, uname, 480 - gap * 0.5, 0, true, now)
-									end
-									st.sen = sen
-									st.pend_sen_t = 0
-								end
-							else
-								st.pend_sen_t = 0
-								if sen ~= nil then st.sen = sen end
-							end
-						elseif vis_dur < 0.25 then
-							if obs ~= nil and (st.obs == nil or obs > st.obs) then st.obs = obs end
-							if sen ~= nil and (st.sen == nil or sen > st.sen) then st.sen = sen end
-						end
-
-						if st.pend_obs_t == 0 and st.pend_sen_t == 0 then
-							st.last_vis = now
-							st.last_x = ex
-							st.last_y = ey
-							st.last_z = ez
-							st.unit = uname
-						end
-					end
+				local st = ST.ward_state[idx]
+				if st == nil or st.hero ~= h or (now - st.last_vis) > 0.50 then
+					st = { hero = h, obs = {}, sen = {}, last_vis = now }
+					ST.ward_state[idx] = st
 				end
+				st.last_vis = now
+				check_charge(st.obs, h, "obs", "modifier_item_custom_observer_ward_charges", now)
+				check_charge(st.sen, h, "sen", "modifier_item_custom_sentry_ward_charges", now)
 			end
 		end
 	end
@@ -1389,11 +1436,34 @@ local function update_wards(now)
 			for j = 1, #vis_units do
 				local u = vis_units[j]
 				if u ~= nil and Entity.IsAlive(u) and NPC.IsWard(u) then
-					local ux, uy = Entity.GetAbsOriginXYZ(u)
-					for k = 1, wn do
-						local w = wards[k]
-						if w.ent == nil and dist2d_sq(w.x, w.y, ux, uy) <= 78400 then
-							w.ent = u
+					local name = NPC.GetUnitName(u)
+					local kind = name == "npc_dota_observer_wards" and "obs" or (name == "npc_dota_sentry_wards" and "sen" or nil)
+					if kind ~= nil then
+						local ux, uy, uz = Entity.GetAbsOriginXYZ(u)
+						local closest, limit = nil, 280 * 280
+						for k = 1, wn do
+							local w = wards[k]
+							if w.ent == u then
+								closest = nil
+								break
+							end
+							if w.ent == nil and w.kind == kind then
+								local d = dist2d_sq(w.x, w.y, ux, uy)
+								if d < limit then
+									closest = w
+									limit = d
+								end
+							end
+						end
+						if closest ~= nil then
+							closest.ent = u
+							closest.x, closest.y, closest.z = ux, uy, uz
+							closest.pos = Vector(ux, uy, uz)
+							local kmod = NPC.GetModifier(u, "modifier_kill")
+							local die = kmod ~= nil and (Modifier.GetDieTime(kmod) or 0) or 0
+							if die > now then
+								closest.expire_t = die
+							end
 						end
 					end
 				end
@@ -1403,7 +1473,7 @@ local function update_wards(now)
 	local i = 1
 	while i <= wn do
 		local w = wards[i]
-		local dead = (w.ent ~= nil and (not Entity.IsEntity(w.ent) or not Entity.IsAlive(w.ent)))
+		local dead = w.ent ~= nil and (not Entity.IsEntity(w.ent) or not Entity.IsAlive(w.ent) or not NPC.IsWard(w.ent))
 		if now >= w.expire_t or dead then
 			wards[i] = wards[wn]
 			wards[wn] = nil
@@ -1419,14 +1489,18 @@ local function update_activity(c, now)
 	if cfg.v.fow.activity then
 		local sp = net.data.spectator_points
 		local nw = net.data.networth
-		if type(sp) == "table" then
+		if type(sp) ~= "table" then
+			ST.act_state = {}
+			ST.bounty_alert = nil
+		else
 			for pid, info in pairs(ST.enemy_by_pid) do
 				local key = tostring(pid)
 				local pnw = type(nw) == "table" and nw[key] or nil
 				local elim = type(pnw) == "table" and (tonumber(pnw.place) or 0) > 0
 				local h = info.hero
-				local alive = not elim and (h == nil or Entity.IsAlive(h))
-				local hidden = (h == nil) or Entity.IsDormant(h)
+				local valid = h ~= nil and c.me ~= nil and Entity.IsEntity(h) and not Entity.IsSameTeam(h, c.me)
+				local alive = valid and not elim and Entity.IsAlive(h)
+				local hidden = valid and Entity.IsDormant(h)
 				local pts = sp[key]
 				local w = type(pts) == "table" and (tonumber(pts.white) or 0) or 0
 				local b = type(pts) == "table" and (tonumber(pts.blue) or 0) or 0
@@ -1434,9 +1508,15 @@ local function update_activity(c, now)
 				local p = type(pts) == "table" and (tonumber(pts.purple) or 0) or 0
 
 				local st = ST.act_state[pid]
-				if st == nil then
+				if not valid or not alive or type(pts) ~= "table" or pts.blue == nil then
+					ST.act_state[pid] = nil
+					if ST.bounty_alert ~= nil and ST.bounty_alert.pid == pid then
+						ST.bounty_alert = nil
+					end
+				elseif st == nil then
 					ST.act_state[pid] = {
 						w = w, b = b, bmax = bmax, p = p,
+						seeded = true,
 						last_gain_t = now,
 						last_vis_t = hidden and 0 or now,
 						gank_alert = false,
@@ -1450,11 +1530,11 @@ local function update_activity(c, now)
 					if dw > 0 or db_eff > 0 or wrapped or p ~= st.p then
 						st.last_gain_t = now
 						st.gank_alert = false
-						if hidden and alive then
+						if st.seeded and hidden and alive then
 							if db_eff >= 45 then
-								ST.bounty_alert = { lbl = "x6_fow_alert_boss", unit = st.unit, until_t = now + 6.0 }
+								ST.bounty_alert = { pid = pid, lbl = "x6_fow_alert_boss", unit = st.unit, until_t = now + 6.0 }
 							elseif dw >= 15 and db_eff == 0 then
-								ST.bounty_alert = { lbl = "x6_fow_alert_bounty", unit = st.unit, until_t = now + 6.0 }
+								ST.bounty_alert = { pid = pid, lbl = "x6_fow_alert_bounty", unit = st.unit, until_t = now + 6.0 }
 							end
 						end
 					end
@@ -1483,7 +1563,8 @@ local function update_activity(c, now)
 				local info = pid and ST.enemy_by_pid[pid] or nil
 				if info ~= nil then
 					local h = info.hero
-					local is_hidden = (h == nil) or Entity.IsDormant(h) or NPC.HasState(h, Enum.ModifierState.MODIFIER_STATE_INVISIBLE)
+					local is_hidden = h ~= nil and c.me ~= nil and Entity.IsEntity(h) and not Entity.IsSameTeam(h, c.me)
+						and (Entity.IsDormant(h) or NPC.HasState(h, Enum.ModifierState.MODIFIER_STATE_INVISIBLE))
 					if is_hidden and info.unit ~= nil then
 						vn = vn + 1
 						alerts[vn] = info.unit
@@ -1515,8 +1596,8 @@ end
 
 function M.on_update(c)
 	local fc = cfg.v.fow
-	if not fc.enabled or not c.in_game then
-		if #ST.markers > 0 or #ST.wards > 0 or ST.watch_cp_count > 0 or ST.watch_ent_count > 0 then
+	if not fc.enabled or not c.in_game or c.me == nil then
+		if next(ST.ward_state) or next(ST.act_state) or ST.smoke_until > 0 or #ST.markers > 0 or #ST.wards > 0 or ST.watch_cp_count > 0 or ST.watch_ent_count > 0 then
 			clear_all()
 		end
 		return
@@ -1583,15 +1664,15 @@ function M.on_update(c)
 	ST.my_tp_active = any_tp
 	ST.ally_furion_tp = ally_furion_tp
 
-	if (not ST.has_match_enemies and (net.version ~= ST.last_net_ver or now >= ST.next_enemy_scan))
-		or (net.version ~= ST.last_net_ver and now >= ST.next_enemy_scan)
-		or now >= ST.next_enemy_scan + 2.0 then
+	if now >= ST.next_enemy_scan and (not ST.has_match_enemies or net.version ~= ST.last_net_ver
+		or now >= ST.next_enemy_scan + 2.0) then
 		scan_match_enemies(now)
 	end
 
 	if fc.wards and now >= ST.next_ward_scan then
 		update_wards(now)
-	elseif not fc.wards and #ST.wards > 0 then
+	elseif not fc.wards and (#ST.wards > 0 or next(ST.ward_state)) then
+		ST.ward_state = {}
 		for i = 1, #ST.wards do ST.wards[i] = nil end
 	end
 
@@ -1716,7 +1797,7 @@ local function draw_alerts_hud(fc, now)
 	local w = 230
 	local h = 23
 	local x = math.floor(screen.x * 0.5 - w * 0.5)
-	local y = 52
+	local y = math.max(120, math.floor(screen.y * 0.145))
 
 	if has_smoke then
 		draw_alert_pill(x, y, w, h, C.SMOKE_BD, "\u{f72e}", loc.t("x6_fow_alert_smoke"), string.format("%.0fs", ST.smoke_until - now), C.SMOKE_TX)
@@ -1796,6 +1877,13 @@ function M.on_draw(c)
 					local tsz = text_size(font_bold, 11, lbl)
 					local bx = math.floor(sx - (tsz.x + 12) * 0.5)
 					local by = sy - 26
+					w.sx = sx
+					w.sy = sy
+					w.bx0 = bx
+					w.by0 = by
+					w.bx1 = bx + tsz.x + 12
+					w.by1 = by + 18
+					w.drawn_t = now
 					Render.FilledRect(Vec2(bx, by), Vec2(bx + tsz.x + 12, by + 18), C_WARD_BG, 5, Enum.DrawFlags.RoundCornersAll)
 					Render.Rect(Vec2(bx, by), Vec2(bx + tsz.x + 12, by + 18), is_obs and C_OBS_BD or C_SEN_BD, 5, Enum.DrawFlags.RoundCornersAll, 1)
 					Render.Text(font_bold, 11, lbl, Vec2(bx + 6, by + 3), col)

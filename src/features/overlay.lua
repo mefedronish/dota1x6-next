@@ -691,13 +691,18 @@ end
 
 local function update_fow_inspect(ctx, now)
 	local hidden = {}
+	local seen_pid = {}
 	local all_h = ctx.all_heroes
 	for i = 1, #all_h do
 		local h = all_h[i]
-		if h ~= nil and h ~= ctx.me and not NPC.IsIllusion(h) and Entity.IsAlive(h) then
+		if h ~= nil and h ~= ctx.me and not ctx.is_mk_soldier(h) and not NPC.IsIllusion(h) and Entity.IsAlive(h) then
 			local team = Entity.GetTeamNum(h)
 			if team ~= nil and team >= 2 and team ~= ctx.me_team and Entity.IsDormant(h) then
-				hidden[#hidden + 1] = h
+				local pid = Hero.GetPlayerID(h) or -1
+				if pid >= 0 and not seen_pid[pid] then
+					seen_pid[pid] = true
+					hidden[#hidden + 1] = h
+				end
 			end
 		end
 	end
@@ -1166,7 +1171,7 @@ function M.on_draw(ctx)
 		for i = 1, enemy_count do
 			local entry = enemy_pool[i]
 			local h = entry.hero
-			if h ~= nil and Entity.IsAlive(h) and not Entity.IsDormant(h) and NPC.IsVisible(h) then
+			if h ~= nil and Entity.IsEntity(h) and Entity.IsAlive(h) and not Entity.IsDormant(h) and NPC.IsVisible(h) then
 				local wx, wy, wz = Entity.GetAbsOriginXYZ(h)
 				local pos, vis = Render.WorldToScreen(Vector(wx, wy, wz))
 				if vis then

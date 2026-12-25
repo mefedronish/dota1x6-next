@@ -1,4 +1,5 @@
 local ctx = use("core.ctx")
+local log = use("core.log")
 
 local M = {
 	PRIO = {
@@ -14,9 +15,11 @@ local locks = {}
 local observer = nil
 local cast_pos_hook = nil
 local pre_cast = nil
+local waiting_click = nil
 local pending_vec = nil
 local pending_casts = {}
 local last_cast = {}
+local next_invalid = 0
 
 local function unit_key(unit)
 	if unit == nil then return 0 end
@@ -49,8 +52,60 @@ local function notify_cast_pos(unit, order_type, ability, pos)
 	end
 end
 
+local function clone_cast_ok(unit, ab, kind, target, tag)
+	if unit == ctx.me or ctx.me_name ~= "npc_dota_hero_arc_warden" or not Entity.IsHero(unit) then
+		return true
+	end
+	if not Entity.IsAbility(ab) or Ability.GetOwner(ab) ~= unit then
+		return false
+	end
+	local beh = Ability.GetBehavior(ab, false) or 0
+	local B, O = Enum.AbilityBehavior, Enum.UnitOrder
+	local aname = Ability.GetName(ab)
+	local is_leg_flux = (aname == "arc_warden_flux_custom")
+		and (((beh & B.DOTA_ABILITY_BEHAVIOR_POINT) ~= 0)
+			or (ctx.me ~= nil and NPC.HasModifier(ctx.me, "modifier_arc_warden_flux_7"))
+			or NPC.HasModifier(unit, "modifier_arc_warden_flux_7"))
+	local valid = true
+	if kind == O.DOTA_UNIT_ORDER_CAST_TARGET then
+		if not target or not Entity.IsEntity(target) or not Entity.IsAlive(target) or Entity.IsDormant(target) then
+			return false
+		end
+		local friendly = Entity.IsSameTeam(unit, target)
+		if is_leg_flux then
+			valid = friendly and Entity.IsHero(target) and not NPC.HasModifier(target, "modifier_arc_warden_flux_custom_legendary")
+		else
+			local team = Ability.GetTargetTeam(ab, false) or 0
+			local types = Ability.GetTargetType(ab, false) or 0
+			local mask = friendly and Enum.TargetTeam.DOTA_UNIT_TARGET_TEAM_FRIENDLY or Enum.TargetTeam.DOTA_UNIT_TARGET_TEAM_ENEMY
+			local target_type = Entity.IsHero(target) and Enum.TargetType.DOTA_UNIT_TARGET_HERO or Enum.TargetType.DOTA_UNIT_TARGET_CREEP
+			if target == unit then
+				target_type = target_type | Enum.TargetType.DOTA_UNIT_TARGET_SELF
+			end
+			valid = (beh & B.DOTA_ABILITY_BEHAVIOR_UNIT_TARGET) ~= 0
+				and (team == 0 or (team & mask) ~= 0)
+				and (types == 0 or (types & target_type) ~= 0)
+		end
+	elseif kind == O.DOTA_UNIT_ORDER_CAST_POSITION then
+		valid = (beh & B.DOTA_ABILITY_BEHAVIOR_POINT) ~= 0 or is_leg_flux
+	elseif kind == O.DOTA_UNIT_ORDER_CAST_NO_TARGET then
+		valid = (beh & B.DOTA_ABILITY_BEHAVIOR_NO_TARGET) ~= 0
+	end
+	if not valid and ctx.now >= next_invalid then
+		next_invalid = ctx.now + 1.0
+		log.info("clone cast rejected", {
+			ability = aname,
+			order = kind,
+			tag = tag,
+			behavior = beh,
+			target = target and NPC.GetUnitName(target) or nil,
+		})
+	end
+	return valid
+end
+
 local function exec_pending_cast(pc, t)
-	if pc.unit == nil or not Entity.IsAlive(pc.unit) or pc.ability == nil or not Entity.IsAbility(pc.ability) then
+	if pc.unit == nil or not Entity.IsEntity(pc.unit) or not Entity.IsAlive(pc.unit) or pc.ability == nil or not Entity.IsAbility(pc.ability) then
 		return
 	end
 	if pc.target ~= nil then
@@ -61,6 +116,7 @@ local function exec_pending_cast(pc, t)
 	end
 	local tag = pc.id or "x6_next"
 	if pc.use_prepare then
+		if not clone_cast_ok(pc.unit, pc.ability, pc.order_type, pc.target, tag) then return end
 		if pc.player == nil then return end
 		Player.PrepareUnitOrders(
 			pc.player,
@@ -94,7 +150,7 @@ end
 function M.tick(now)
 	local t = now or ctx.now
 	for k, pc in pairs(pending_casts) do
-		if t >= pc.fire_at then
+		if t >= pc.fire_at and (t > pc.fire_at + 0.15 or not waiting_click or not Entity.IsEntity(pc.unit) or not waiting_click(pc.unit)) then
 			pending_casts[k] = nil
 			exec_pending_cast(pc, t)
 		end
@@ -119,8 +175,17 @@ function M.set_cast_pos_hook(fn)
 	cast_pos_hook = type(fn) == "function" and fn or nil
 end
 
-function M.set_pre_cast(fn)
+function M.set_pre_cast(fn, pending_fn)
+	waiting_click = type(pending_fn) == "function" and pending_fn or nil
 	pre_cast = type(fn) == "function" and fn or nil
+end
+
+function M.cancel_pending_cast(unit)
+	if unit == nil then return false end
+	local k = unit_key(unit)
+	if pending_casts[k] == nil then return false end
+	pending_casts[k] = nil
+	return true
 end
 
 function M.has_pending(unit)
@@ -200,7 +265,7 @@ local function stage_pre_cast(unit, ability, prio, lock_dur, order_type, target,
 	if pending_casts[k] ~= nil then
 		pending_casts[k] = nil
 	end
-	if pre_cast == nil or prio >= M.PRIO.DODGE then
+	if queue == true or pre_cast == nil or prio >= M.PRIO.DODGE then
 		return false
 	end
 	local clicks = pre_cast(unit, ability) or 0
@@ -374,6 +439,7 @@ function M.prepare(player, order_type, target, pos, ability, unit, prio, lock_du
 	local is_cast = ability ~= nil
 	if player == nil or unit == nil or not M.can_issue(unit, prio, ctx.now, min_gap, is_cast) then return false end
 	if is_cast and order_type ~= Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TOGGLE_AUTO then
+		if not clone_cast_ok(unit, ability, order_type, target, id) then return false end
 		if stage_pre_cast(unit, ability, prio, lock_dur, order_type, target, pos, queue, id, true, player) then
 			return true
 		end
@@ -396,6 +462,7 @@ function M.toggle_auto(unit, ability, prio, lock_dur, min_gap, id)
 end
 
 function M.reset()
+	next_invalid = 0
 	locks = {}
 	pending_vec = nil
 	pending_casts = {}

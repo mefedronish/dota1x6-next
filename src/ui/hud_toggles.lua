@@ -88,7 +88,8 @@ local COMBO_HUD_ITEMS = {
 	alchemist_gold_satanic = true,
 	alchemist_gold_octarine = true,
 	patrol_necro = true,
-	patrol_razor = true,
+	crimson_guard = true,
+	pipe = true,
 	patrol_restrained_orb = true,
 }
 
@@ -118,7 +119,7 @@ local ST = {
 	hero_switches = {},
 	armlet_switch = nil,
 	suppress_sync = false,
-	swallow_mouse_up = false,
+	press = nil,
 	last_click_t = 0,
 	last_txt_on = nil,
 	last_txt_off = nil,
@@ -172,10 +173,12 @@ function M.register_armlet_switch(w_switch)
 end
 
 local function is_local_clone(u, me)
-	if u == nil or u == me or not Entity.IsAlive(u) then return false end
+	if u == nil or u == me or not Entity.IsEntity(u) or not Entity.IsAlive(u) or not Entity.IsSameTeam(u, me) then
+		return false
+	end
 	if NPC.GetUnitName(u) ~= "npc_dota_hero_arc_warden" then return false end
-	return NPC.HasModifier(u, "modifier_arc_warden_tempest_double")
-		or NPC.HasModifier(u, "modifier_arc_warden_tempest_double_custom")
+	local mod = NPC.GetModifier(u, "modifier_arc_warden_tempest_double") or NPC.GetModifier(u, "modifier_arc_warden_tempest_double_custom")
+	return mod ~= nil and (Entity.GetOwner(u) == me or Modifier.GetCaster(mod) == me)
 end
 
 local function get_active_unit(player, me)
@@ -324,7 +327,7 @@ local function is_toggleable_ability(ab)
 	if Ability.IsPassive(ab, false) then return false end
 	local name = Ability.GetName(ab) or ""
 	if should_skip_ab_name(name) or NO_BADGE_ABS[name] then return false end
-	return true
+	return not release
 end
 
 local function get_cached_panel(key, name)
@@ -482,6 +485,14 @@ function M.init()
 end
 
 function M.on_draw(draw_ctx)
+	local press = ST.press
+	if press ~= nil and not press.cancel then
+		local px, py = Input.GetCursorPos()
+		press.cancel = px == nil or py == nil
+			or math.abs(px - press.x) > 5 or math.abs(py - press.y) > 5
+			or (draw_ctx.now - press.t) > 0.45
+			or Menu.Opened() or not draw_ctx.me_alive
+	end
 	if not cfg.v.core.enabled or not cfg.v.core.hud_badges then return end
 	if not draw_ctx.in_game or draw_ctx.me == nil or not draw_ctx.me_alive or Menu.Opened() then
 		ST.n_badges = 0
@@ -531,8 +542,9 @@ function M.on_draw(draw_ctx)
 	local is_clone = ST.cached_is_clone
 	local hero_id = get_hero_id(draw_ctx.me_name)
 	local hcfg = get_hero_cfg(hero_id)
-	local dis_ab = is_clone and hcfg.clone_disabled_abilities or hcfg.disabled_abilities
+	local dis_ab = is_clone and (hcfg.clone_disabled_abilities or {}) or hcfg.disabled_abilities
 	local dis_it = is_clone and cfg.v.core.clone_disabled_items or cfg.v.core.disabled_items
+	local hcx, hcy = Input.GetCursorPos()
 	local txt_on = loc.t("x6_hud_on")
 	local txt_off = loc.t("x6_hud_off")
 	local txt_ab_on = loc.t("x6_hud_abuse_on")
@@ -593,7 +605,8 @@ function M.on_draw(draw_ctx)
 					e.tp_on = Vec2(math.floor(e.x0 + (BADGE_W - sz_on.x) * 0.5), math.floor(e.y0 + (BADGE_H - sz_on.y) * 0.5))
 				end
 				Render.FilledRect(p0, p1, C.BG_ON, 2, Enum.DrawFlags.RoundCornersAll)
-				Render.Rect(p0, p1, C.BD_ON, 2, Enum.DrawFlags.RoundCornersAll, 1)
+				local hov = hcx ~= nil and hcy ~= nil and hcx >= e.x0 and hcx < e.x1 and hcy >= e.y0 and hcy < e.y1
+				Render.Rect(p0, p1, hov and C.TX_ON or C.BD_ON, 2, Enum.DrawFlags.RoundCornersAll, 1)
 				Render.Text(ST.font, 9, txt_on, e.tp_on, C.TX_ON)
 			else
 				if e.tp_off == nil or e.tx_off_x ~= sz_off.x then
@@ -601,7 +614,8 @@ function M.on_draw(draw_ctx)
 					e.tp_off = Vec2(math.floor(e.x0 + (BADGE_W - sz_off.x) * 0.5), math.floor(e.y0 + (BADGE_H - sz_off.y) * 0.5))
 				end
 				Render.FilledRect(p0, p1, C.BG_OFF, 2, Enum.DrawFlags.RoundCornersAll)
-				Render.Rect(p0, p1, C.BD_OFF, 2, Enum.DrawFlags.RoundCornersAll, 1)
+				local hov = hcx ~= nil and hcy ~= nil and hcx >= e.x0 and hcx < e.x1 and hcy >= e.y0 and hcy < e.y1
+				Render.Rect(p0, p1, hov and C.TX_OFF or C.BD_OFF, 2, Enum.DrawFlags.RoundCornersAll, 1)
 				Render.Text(ST.font, 9, txt_off, e.tp_off, C.TX_OFF)
 			end
 		end
@@ -609,34 +623,53 @@ function M.on_draw(draw_ctx)
 end
 
 function M.on_key(data)
-	if not cfg.v.core.enabled or not cfg.v.core.hud_badges then return true end
-	if Engine.GetUIState() ~= Enum.UIState.DOTA_GAME_UI_DOTA_INGAME then ST.swallow_mouse_up = false; return true end
 	if data == nil or data.key ~= Enum.ButtonCode.KEY_MOUSE1 then return true end
-	if data.event == Enum.EKeyEvent.EKeyEvent_KEY_UP then
-		if ST.swallow_mouse_up then
-			ST.swallow_mouse_up = false
-			return false
-		end
-		return true
+	local release = data.event == Enum.EKeyEvent.EKeyEvent_KEY_UP
+	if not release and data.event ~= Enum.EKeyEvent.EKeyEvent_KEY_DOWN then return true end
+	local press = ST.press
+	ST.press = nil
+	if release and press == nil then return true end
+	if not cfg.v.core.enabled or not cfg.v.core.hud_badges
+		or (release and (press.cancel or (ctx.now - press.t) > 0.45))
+		or Engine.GetUIState() ~= Enum.UIState.DOTA_GAME_UI_DOTA_INGAME
+		or not ctx.in_game or not ctx.me_alive or ctx.me == nil or ST.n_badges == 0
+		or Menu.Opened() or Input.IsInputCaptured() then
+		return not release
 	end
-	if data.event ~= Enum.EKeyEvent.EKeyEvent_KEY_DOWN then return true end
-	if not ctx.in_game or not ctx.me_alive or ctx.me == nil or ST.n_badges == 0 then return true end
-	if Menu.Opened() or Input.IsInputCaptured() then return true end
 	local unit, is_clone = get_active_unit(ctx.me_player, ctx.me)
-	if unit == nil or (Entity.GetIndex(unit) or -1) ~= ST.last_unit_idx then return true end
+	if unit == nil or (Entity.GetIndex(unit) or -1) ~= ST.last_unit_idx or is_clone ~= ST.last_is_clone then
+		return not release
+	end
 
 	local cx, cy = Input.GetCursorPos()
-	if cx == nil or cy == nil then return true end
+	if cx == nil or cy == nil then return not release end
 
 	local hero_id = get_hero_id(ctx.me_name)
 	for i = 1, ST.n_badges do
 		local e = ST.badges[i]
-		if cx >= e.x0 - 3 and cx <= e.x1 + 3 and cy >= e.y0 - 3 and cy <= e.y1 + 3 then
-			if (ctx.now - ST.last_click_t) < 0.12 then
+		if cx >= e.x0 and cx < e.x1 and cy >= e.y0 and cy < e.y1 then
+			local sig = compute_hud_sig(unit, ST.last_unit_idx, is_clone)
+			if sig ~= ST.last_sig then return not release end
+			if not release then
+				ST.press = {
+					x = cx,
+					y = cy,
+					t = ctx.now,
+					unit = unit,
+					sig = sig,
+					kind = e.kind,
+					key = e.key,
+					index = i,
+					cancel = false,
+				}
+				return false
+			end
+			if press.unit ~= unit or press.sig ~= sig or press.kind ~= e.kind or press.key ~= e.key
+				or press.index ~= i or math.abs(cx - press.x) > 5 or math.abs(cy - press.y) > 5
+				or (ctx.now - ST.last_click_t) < 0.12 then
 				return false
 			end
 			ST.last_click_t = ctx.now
-			ST.swallow_mouse_up = true
 
 			if e.kind == "armlet_abuse" then
 				local new_on = not cfg.v.items.armlet_en
@@ -710,7 +743,7 @@ function M.on_key(data)
 			return false
 		end
 	end
-	return true
+	return not release
 end
 
 function M.on_game_end()
@@ -731,7 +764,7 @@ function M.on_game_end()
 	ST.ab_btns = {}
 	ST.inv_panels = {}
 	ST.n_badges = 0
-	ST.swallow_mouse_up = false
+	ST.press = nil
 	ST.last_click_t = 0
 end
 

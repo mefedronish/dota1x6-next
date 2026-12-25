@@ -203,6 +203,18 @@ local ST = {
 	orb_seen = {},
 	cour_target_idx = 0,
 	cour_order_at = 0,
+	cour_pause = 0,
+	delivery_attempts = 0,
+	cargo = nil,
+	cargo_since = 0,
+	picked_by_script = false,
+	native_pickup = false,
+	pickup_idx = nil,
+	pickup_seen = nil,
+	pickup_attempts = 0,
+	pickup_dist = math.huge,
+	next_orb_dbg = 0,
+	gadget = nil,
 	orb_alive = {},
 	orb_eligible = {},
 	courier = nil,
@@ -554,7 +566,7 @@ function F.tick_dust(ctx)
 end
 
 function F.courier_has_free_slot(cour)
-	for slot = 0, 5 do
+	for slot = 0, 8 do
 		if NPC.GetItemByIndex(cour, slot) == nil then
 			return true
 		end
@@ -562,17 +574,17 @@ function F.courier_has_free_slot(cour)
 	return false
 end
 
-function F.courier_has_orb(cour)
+function F.courier_orb(cour)
 	for slot = 0, 8 do
 		local it = NPC.GetItemByIndex(cour, slot)
 		if it ~= nil then
 			local iname = Ability.GetName(it)
 			if iname and K.ORB_PRIO[iname] ~= nil then
-				return true
+				return iname
 			end
 		end
 	end
-	return false
+	return nil
 end
 
 function F.find_local_courier(ctx, my_pid)
@@ -621,24 +633,40 @@ function F.find_local_courier(ctx, my_pid)
 	return nil
 end
 
+local function dbg_orb_skip(now, reason, extra)
+	if not cfg.v.core.debug or now < ST.next_orb_dbg then return end
+	ST.next_orb_dbg = now + 3.0
+	local info = extra or {}
+	info.reason = reason
+	log.info("courier orb skip", info)
+end
+
 function F.tick_orbs(ctx)
 	local u = cfg.v.utility
-	if not u.orbs or ctx.me_player == nil then return end
+	if not u.orbs or ctx.me_player == nil then
+		ST.cargo = nil
+		ST.cour_target_idx = 0
+		ST.picked_by_script = false
+		ST.native_pickup = false
+		return
+	end
 	if ctx.now < ST.next_orb_check then return end
 	ST.next_orb_check = ctx.now + 0.25
 
 	local me = ctx.me
 	if me == nil then return end
-
-	if PhysicalItems.Count() == 0 then
-		if next(ST.orb_seen) ~= nil then
-			for k in pairs(ST.orb_seen) do ST.orb_seen[k] = nil end
+	local phys_list = PhysicalItems.Count() > 0 and PhysicalItems.GetAll() or nil
+	if ctx.now < ST.cour_pause then
+		if phys_list ~= nil then
+			dbg_orb_skip(ctx.now, "cour_pause", { left = math.floor((ST.cour_pause - ctx.now) * 10) / 10, phys_n = #phys_list })
 		end
 		return
 	end
 
-	local phys_list = PhysicalItems.GetAll()
-	local my_pid = net.data.local_player_id
+	if not phys_list and not u.orbs_deliver and not next(ST.orb_seen) and ST.cour_target_idx == 0 and not ST.cargo then
+		return
+	end
+	local my_pid = ctx.me_pid
 	if my_pid == nil or my_pid < 0 then
 		my_pid = Player.GetPlayerID(ctx.me_player)
 	end
@@ -649,6 +677,7 @@ function F.tick_orbs(ctx)
 	local eligible = ST.orb_eligible
 	for i = 1, #eligible do eligible[i] = nil end
 	local en = 0
+	local dbg_first_item, dbg_owner_id = nil, nil
 
 	if phys_list ~= nil then
 		for i = 1, #phys_list do
@@ -658,8 +687,12 @@ function F.tick_orbs(ctx)
 				if it ~= nil then
 					local iname = Ability.GetName(it)
 					local prio = iname and K.ORB_PRIO[iname] or nil
+					local owner_id = Item.GetPlayerOwnerID(it)
+					if dbg_first_item == nil then
+						dbg_first_item = iname
+						dbg_owner_id = owner_id
+					end
 					if prio ~= nil then
-						local owner_id = Item.GetPlayerOwnerID(it)
 						if owner_id == nil or owner_id < 0 or my_pid == nil or my_pid < 0 or owner_id == my_pid then
 							local pidx = Entity.GetIndex(phys)
 							alive_map[pidx] = true
@@ -704,32 +737,82 @@ function F.tick_orbs(ctx)
 	ST.logged_no_courier = false
 
 	local st = Courier.GetCourierState(cour)
+	local cargo = F.courier_orb(cour)
+	if cargo ~= ST.cargo then
+		if cargo ~= nil then
+			ST.cargo_since = ctx.now
+			log.info("courier orb inventory", { orb = cargo, deliver = u.orbs_deliver, state = st })
+		elseif ST.cargo ~= nil then
+			log.info("courier orb left inventory", {
+				orb = ST.cargo,
+				attempts = ST.delivery_attempts,
+				state = st,
+				hero_has_orb = NPC.GetItem(me, ST.cargo, true) ~= nil,
+			})
+			ST.picked_by_script = false
+		end
+		ST.cargo = cargo
+		ST.delivery_attempts = 0
+		ST.next_deliver_cast = 0
+	end
 	if st == Enum.CourierState.COURIER_STATE_DELIVERING_ITEMS
 		or st == Enum.CourierState.COURIER_STATE_GOING_TO_SECRET_SHOP then
+		if #eligible > 0 then
+			dbg_orb_skip(ctx.now, "state_busy", { state = st, eligible = #eligible, cargo = cargo })
+		end
+		ST.native_pickup = false
+		ST.cour_target_idx = 0
 		return
+	end
+	if ST.native_pickup then
+		if st == Enum.CourierState.COURIER_STATE_MOVING then
+			ST.cour_pause = ctx.now + 1.0
+			return
+		end
+		ST.native_pickup = false
 	end
 	if st ~= Enum.CourierState.COURIER_STATE_MOVING then
 		ST.cour_target_idx = 0
 	end
 
-	local has_slot = F.courier_has_free_slot(cour)
-	if (#eligible == 0 or not has_slot) and u.orbs_deliver and ctx.now >= ST.next_deliver_cast and F.courier_has_orb(cour) then
+	local has_free = F.courier_has_free_slot(cour)
+	local can_pick_more = #eligible > 0 and has_free and not NPC.HasModifier(me, K.END_CHOISE_MOD)
+	if cargo ~= nil and u.orbs_deliver and ctx.me_alive
+		and (not can_pick_more or ST.delivery_attempts > 0 or (ctx.now - ST.cargo_since) >= 6.0) then
+		if ctx.now < ST.next_deliver_cast then return end
 		if st == Enum.CourierState.COURIER_STATE_IDLE
 			or st == Enum.CourierState.COURIER_STATE_AT_BASE
-			or st == Enum.CourierState.COURIER_STATE_RETURNING_TO_BASE then
+			or st == Enum.CourierState.COURIER_STATE_RETURNING_TO_BASE
+			or (st == Enum.CourierState.COURIER_STATE_MOVING and (ST.cour_target_idx ~= 0 or ST.picked_by_script)) then
 			local transfer = NPC.GetAbility(cour, "courier_transfer_items")
-			if transfer ~= nil and Ability.IsReady(transfer) then
-				if orders.cast_no_target(cour, transfer, orders.PRIO.UTILITY, 0.25, 0.80, false, "x6_orb_deliver") then
-					ST.next_deliver_cast = ctx.now + 2.0
-					return
-				end
+			local ready = transfer ~= nil and Ability.IsReady(transfer)
+			local sent = ready and orders.cast_no_target(cour, transfer, orders.PRIO.UTILITY, 0.25, 0.20, false, "x6_orb_deliver") or false
+			if sent then
+				ST.delivery_attempts = ST.delivery_attempts + 1
+				ST.next_deliver_cast = ctx.now + math.min(16, 2 ^ math.min(4, ST.delivery_attempts))
+			else
+				ST.next_deliver_cast = ctx.now + 0.5
 			end
+			log.info("courier orb delivery", { orb = cargo, attempt = ST.delivery_attempts, state = st, ready = ready, sent = sent })
 		end
+		return
 	end
 
-	if #eligible == 0 or ctx.now < ST.next_orb_cast then return end
-	if NPC.HasModifier(me, K.END_CHOISE_MOD) then return end
-	if not has_slot then return end
+	if #eligible == 0 then
+		if phys_list ~= nil then
+			dbg_orb_skip(ctx.now, "no_eligible_orb", { state = st, phys_n = #phys_list, has_free = has_free, cargo = cargo, my_pid = my_pid, owner_id = dbg_owner_id, first_item = dbg_first_item })
+		end
+		return
+	end
+	if ctx.now < ST.next_orb_cast then return end
+	if NPC.HasModifier(me, K.END_CHOISE_MOD) then
+		dbg_orb_skip(ctx.now, "end_choise", { state = st, eligible = #eligible, cargo = cargo })
+		return
+	end
+	if not has_free then
+		dbg_orb_skip(ctx.now, "no_free_slot", { state = st, eligible = #eligible, cargo = cargo })
+		return
+	end
 
 	local cx, cy = Entity.GetAbsOriginXYZ(cour)
 	local best = nil
@@ -744,15 +827,38 @@ function F.tick_orbs(ctx)
 	end
 
 	if best == nil then return end
-	if ST.cour_target_idx == best.idx and st == Enum.CourierState.COURIER_STATE_MOVING and (ctx.now - ST.cour_order_at) < 3.0 then
+	if ST.pickup_idx ~= best.idx or ST.pickup_seen ~= ST.orb_seen[best.idx] then
+		ST.pickup_idx = best.idx
+		ST.pickup_seen = ST.orb_seen[best.idx]
+		ST.pickup_attempts = 0
+		ST.pickup_dist = math.huge
+	end
+	if best_dist < ST.pickup_dist - 40 then
+		ST.pickup_dist = best_dist
+		ST.pickup_attempts = 0
+		if ST.cour_target_idx == best.idx then
+			ST.cour_order_at = ctx.now
+		end
+	end
+	if ST.cour_target_idx == best.idx and st == Enum.CourierState.COURIER_STATE_MOVING and (ctx.now - ST.cour_order_at) < 2.0 then
+		return
+	end
+	if ST.pickup_attempts >= 3 then
+		log.info("courier orb stalled", { orb = best.name, dist = math.floor(best_dist), state = st })
+		ST.next_orb_cast = ctx.now + 10.0
+		ST.pickup_attempts = 0
 		return
 	end
 
-	if orders.prepare(ctx.me_player, Enum.UnitOrder.DOTA_UNIT_ORDER_PICKUP_ITEM, best.phys, nil, nil, cour, orders.PRIO.UTILITY, 0.25, 0.80, false, "x6_orb_cour") then
+	if orders.prepare(ctx.me_player, Enum.UnitOrder.DOTA_UNIT_ORDER_PICKUP_ITEM, best.phys, nil, nil, cour, orders.PRIO.UTILITY, 0.25, 0.30, false, "x6_orb_cour") then
 		ST.cour_target_idx = best.idx
+		ST.picked_by_script = true
+		ST.pickup_attempts = ST.pickup_attempts + 1
 		ST.cour_order_at = ctx.now
 		ST.next_orb_cast = ctx.now + 1.0
-		log.info("courier orb pickup", { orb = best.name, dist = math.floor(best_dist), age = math.floor(ctx.now - (ST.orb_seen[best.idx] or ctx.now)) })
+		log.info("courier orb pickup", { orb = best.name, dist = math.floor(best_dist), age = math.floor(ctx.now - (ST.orb_seen[best.idx] or ctx.now)), deliver = u.orbs_deliver })
+	else
+		dbg_orb_skip(ctx.now, "orders_blocked", { state = st, eligible = #eligible, cargo = cargo, orb = best.name })
 	end
 end
 
@@ -1357,9 +1463,151 @@ function M.on_modifier_create(entity, modifier)
 	end
 end
 
+local GADGET_NAME = ITEM_PFX .. "patrol_razor"
+local TOWER_AURA = "modifier_razor_tower_custom_aura"
+local TOWER_TIMER = "modifier_razor_tower_custom_timer"
+local TOWER_FRIENDLY_AURA = "modifier_razor_tower_custom_friendly_aura"
+
+local function find_gadget_tower(units, me, start_t)
+	if units == nil then return nil, nil end
+	for i = 1, #units do
+		local tower = units[i]
+		if tower ~= nil and NPC.IsStructure(tower) and Entity.IsAlive(tower) then
+			local aura = NPC.GetModifier(tower, TOWER_AURA)
+			if aura ~= nil and Modifier.GetCaster(aura) == me and (Modifier.GetCreationTime(aura) or 0) >= start_t - 0.15 then
+				return tower, Entity.GetTeamNum(tower)
+			end
+		end
+	end
+	return nil, nil
+end
+
+function M.on_order(data)
+	if data == nil or data.npc == nil or not cfg.v.utility.enabled then return true end
+	local is_manual = (data.identifier == nil or data.identifier == "")
+	if is_manual and data.npc ~= ctx_mod.me and cfg.v.utility.orbs
+		and (data.npc == ST.courier or data.npc == Couriers.GetLocal()) then
+		local ab_name = data.ability ~= nil and Ability.GetName(data.ability) or nil
+		if ab_name ~= "courier_burst" then
+			ST.native_pickup = (ab_name == "courier_shield")
+			ST.cour_pause = ctx_mod.now + 4.0
+			ST.cour_target_idx = 0
+			ST.picked_by_script = false
+			ST.delivery_attempts = 0
+			log.info("courier orb paused", { order = data.order, ability = ab_name })
+		end
+	end
+	if data.npc == ctx_mod.me and cfg.v.utility.gadget_refresh
+		and data.identifier ~= "x6_gadget_refresh"
+		and data.order == Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION
+		and data.ability ~= nil and data.position ~= nil
+		and Ability.GetName(data.ability) == GADGET_NAME then
+		local p = data.position
+		ST.gadget = {
+			pos = Vector(p.x, p.y, p.z),
+			start = ctx_mod.now,
+			check = ctx_mod.now + 0.10,
+			entered = false,
+		}
+	end
+	return true
+end
+
+function F.tick_gadget(ctx)
+	local g = ST.gadget
+	if g == nil then return end
+	local now, me = ctx.now, ctx.me
+	if not cfg.v.utility.gadget_refresh or not ctx.me_alive or me == nil or now < g.start
+		or cfg.v.core.disabled_items.patrol_razor then
+		ST.gadget = nil
+		return
+	end
+	if now < g.check then return end
+	if g.tower == nil then
+		g.check = now + 0.15
+		if now - g.start > 2.5 then
+			ST.gadget = nil
+			return
+		end
+		local tower, team = find_gadget_tower(NPCs.InRadius(g.pos, 2200, ctx.me_team, Enum.TeamType.TEAM_ENEMY, true, false), me, g.start)
+		if tower == nil then
+			tower, team = find_gadget_tower(NPCs.InRadius(Entity.GetAbsOrigin(me), 2000, ctx.me_team, Enum.TeamType.TEAM_ENEMY, true, false), me, g.start)
+		end
+		if tower ~= nil then
+			g.tower = tower
+			g.team = team
+			log.info("gadget tower locked", { team = team })
+		else
+			return
+		end
+	end
+	local tower = g.tower
+	if not Entity.IsEntity(tower) or not Entity.IsAlive(tower) or Entity.IsDormant(tower)
+		or Entity.GetTeamNum(tower) ~= g.team or g.team == ctx.me_team then
+		ST.gadget = nil
+		return
+	end
+	local aura = NPC.GetModifier(tower, TOWER_AURA)
+	if aura == nil or Modifier.GetCaster(aura) ~= me or NPC.HasModifier(tower, TOWER_FRIENDLY_AURA) then
+		ST.gadget = nil
+		return
+	end
+	local die = Modifier.GetDieTime(aura) or 0
+	if die <= 0 then
+		local tmod = NPC.GetModifier(tower, TOWER_TIMER)
+		if tmod ~= nil then die = Modifier.GetDieTime(tmod) or 0 end
+	end
+	if die <= now then
+		ST.gadget = nil
+		return
+	end
+	local rem = die - now
+	g.check = now + (rem <= 2.2 and 0.08 or 0.20)
+	if g.sent ~= nil then
+		if die <= g.sent + 0.15 then return end
+		log.info("gadget refresh confirmed", { team = g.team, extended = die - g.sent })
+		g.sent = nil
+	end
+	local pos = Entity.GetAbsOrigin(tower)
+	local dist = F.dist2d(ctx.me_x, ctx.me_y, pos.x, pos.y)
+	if dist <= 1450 then
+		g.entered = true
+	elseif g.entered and dist > 1650 then
+		ST.gadget = nil
+		return
+	end
+	if not g.entered or dist > 1450 then return end
+	if rem > math.min(1.10, 0.55 + (ctx.ping or 0) * 2)
+		or F.unit_disabled_basic(me)
+		or NPC.IsChannellingAbility(me)
+		or NPC.HasState(me, Enum.ModifierState.MODIFIER_STATE_INVISIBLE)
+		or NPC.HasState(me, Enum.ModifierState.MODIFIER_STATE_MUTED)
+		or orders.has_pending(me) then
+		return
+	end
+	local it = NPC.GetItem(me, GADGET_NAME, true)
+	if it == nil or not Item.IsItemEnabled(it) or not Ability.IsReady(it) or not Ability.IsActivated(it)
+		or ((Item.GetCurrentCharges(it) or 0) <= 0 and (Ability.GetCurrentCharges(it) or 0) <= 0)
+		or not Ability.IsCastable(it, NPC.GetMana(me)) then
+		return
+	end
+	if orders.cast_position(me, it, pos, orders.PRIO.UTILITY, 0.10, 0.10, false, "x6_gadget_refresh") then
+		g.sent = die
+		log.info("gadget refresh order", { team = g.team, remaining = rem })
+	end
+end
+
 function M.on_update(ctx)
 	F.sync_draft_sub()
-	if not cfg.v.utility.enabled then return end
+	if not cfg.v.utility.enabled then
+		ST.gadget = nil
+		ST.cargo = nil
+		ST.cour_target_idx = 0
+		ST.picked_by_script = false
+		ST.native_pickup = false
+		return
+	end
+	F.tick_gadget(ctx)
 	F.tick_midas(ctx)
 	F.tick_dust(ctx)
 	F.tick_orbs(ctx)
@@ -1495,6 +1743,18 @@ function M.on_game_end()
 	ST.midas_cache = {}
 	ST.cour_target_idx = 0
 	ST.cour_order_at = 0
+	ST.cour_pause = 0
+	ST.delivery_attempts = 0
+	ST.cargo = nil
+	ST.cargo_since = 0
+	ST.picked_by_script = false
+	ST.native_pickup = false
+	ST.pickup_idx = nil
+	ST.pickup_seen = nil
+	ST.pickup_attempts = 0
+	ST.pickup_dist = math.huge
+	ST.next_orb_dbg = 0
+	ST.gadget = nil
 	ST.logged_no_courier = false
 	ST.seen = {}
 	ST.seen_ver = 0

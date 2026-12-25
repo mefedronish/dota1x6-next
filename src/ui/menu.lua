@@ -349,6 +349,11 @@ local function build_hero(v, page, spec)
 		loc.label(w_cft, "x6_farm_tiers")
 		clone_deps[#clone_deps + 1] = w_cft
 		clone_deps[#clone_deps + 1] = h_switch(g_cf, tbl, pfx, "clone_farm_spells", "x6_aw_clone_farm_spells", "\u{f0d0}")
+		local w_cff = h_switch(g_cf, tbl, pfx, "clone_farm_fight", "x6_aw_fight", "\u{f0e7}", "x6_aw_fight_tip")
+		clone_deps[#clone_deps + 1] = w_cff
+		local w_cfe = cfg.multi_select(g_cf, tbl, "clone_farm_enemies", pfx .. "clone_farm_enemies", use("features.utility").DRAFT_ITEMS, true, "x6_aw_fight_list_tip")
+		loc.label(w_cfe, "x6_aw_fight_list")
+		clone_deps[#clone_deps + 1] = w_cfe
 		local w_cfi = h_switch(g_cf, tbl, pfx, "clone_farm_items", "x6_aw_clone_farm_items", "\u{f0b1}")
 		clone_deps[#clone_deps + 1] = w_cfi
 		local w_cfil = cfg.multi_select(g_cf, tbl, "clone_farm_item_list", pfx .. "clone_farm_item_list", CLONE_FARM_ITEMS, true, "x6_aw_clone_farm_item_list_tip")

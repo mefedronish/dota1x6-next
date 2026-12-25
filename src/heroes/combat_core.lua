@@ -1,4 +1,5 @@
 local orders = use("core.orders")
+local log = use("core.log")
 local net = use("core.net")
 local cfg = use("core.cfg")
 
@@ -234,6 +235,9 @@ K.ITEMS = {
 	dagger_of_ristul = { cat = "buff", prio = 42, cast = "no_target", self_range = 750, min_hp_pct = 50 },
 	mask_of_madness = { cat = "buff", prio = 40, cast = "no_target", self_range = 700, after_spells = true },
 }
+
+K.VESSEL_AREA = { cat = "off", prio = 64, cast = "point", range = 750 }
+K.URN_CUSTOM = { cat = "off", prio = 62, cast = "target", range = 750, linken = true }
 
 K.BREAK_COSTS = {
 	medallion_of_courage = 10,
@@ -866,8 +870,16 @@ function M.scan_unit_items(unit, now)
 	for i = 1, #K.ITEM_SLOTS do
 		local it = NPC.GetItemByIndex(unit, K.ITEM_SLOTS[i])
 		if it ~= nil and Item.IsItemEnabled(it) and Ability.IsReady(it) and Ability.IsActivated(it) and Ability.IsCastable(it, mana) then
-			local key = M.normalize_name(Ability.GetName(it))
-			local spec = K.ITEMS[key]
+			local raw = Ability.GetName(it)
+			local key = M.normalize_name(raw)
+			local spec
+			if raw == K.ITEM_PREFIX .. "spirit_vessel_custom" or raw == K.ITEM_PREFIX .. "essence_distiller_custom" then
+				spec = K.VESSEL_AREA
+			elseif raw == K.ITEM_PREFIX .. "urn_of_shadows_custom" then
+				spec = K.URN_CUSTOM
+			else
+				spec = K.ITEMS[key]
+			end
 			if spec ~= nil and (not spec.need_charges or (Ability.GetCurrentCharges(it) or 0) > 0) then
 				n = n + 1
 				local slot = list[n]
@@ -875,7 +887,7 @@ function M.scan_unit_items(unit, now)
 				slot.ab = it
 				slot.key = key
 				slot.spec = spec
-				slot.range = spec.range or (Ability.GetCastRange(it) or 0)
+				slot.range = (spec == K.VESSEL_AREA or spec == K.URN_CUSTOM) and M.cast_range(it, spec.range) or spec.range or (Ability.GetCastRange(it) or 0)
 			end
 		end
 	end
@@ -903,9 +915,10 @@ function M.try_break_linken(unit, target, ctx, hcfg, cheap_spell, fallback_spell
 	local best_ab, best_cost, best_speed = nil, 999, 0
 	if hcfg.use_items and M.can_cast_items(unit) then
 		local list, n = M.scan_unit_items(unit, ctx.now)
+		local is_cl = unit ~= ctx.me and ctx.me_name == "npc_dota_hero_arc_warden"
 		for i = 1, n do
 			local entry = list[i]
-			local cost = M.is_item_enabled(entry.key, false) and K.BREAK_COSTS[entry.key] or nil
+			local cost = (entry.spec.cast ~= "point" and M.is_item_enabled(entry.key, is_cl)) and K.BREAK_COSTS[entry.key] or nil
 			if cost ~= nil and cost < best_cost and not M.is_guarded(unit, entry.ab, ctx.now)
 				and Item.IsItemEnabled(entry.ab) and Ability.IsReady(entry.ab) then
 				local r = entry.range
@@ -1267,6 +1280,9 @@ function M.use_items(unit, target, ctx, hcfg, opts)
 			end
 
 			if casted then
+				if cfg.v.core.debug and (e.key == "guardian_greaves" or e.key == "spirit_vessel" or e.key == "crimson_guard") then
+					log.info("combo item order", { item = e.key, hp = math.floor(hp_pct), dist = math.floor(dist), clone = is_cl, cast = spec.cast })
+				end
 				M.guard_cast(unit, e.ab, now, 0.16)
 				ST.item_cache[idx].next_t = 0
 				if opts and opts.stagger_cc and K.STAGGER_MODS[e.key] ~= nil then

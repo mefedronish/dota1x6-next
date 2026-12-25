@@ -54,6 +54,8 @@ return {
 		clone_farm_key_code_alt = Enum.ButtonCode.KEY_NONE,
 		clone_farm_tiers = { easy = true, medium = true, hard = true, ancient = false },
 		clone_farm_spells = true,
+		clone_farm_fight = false,
+		clone_farm_enemies = {},
 		clone_farm_items = true,
 		clone_farm_item_list = {
 			midas = true, dagon = true, octarine = true, mjollnir = true,

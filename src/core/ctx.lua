@@ -28,6 +28,37 @@ local function clear_tail(arr, used)
 	end
 end
 
+local MK_SOLDIER_MODS = {
+	"modifier_monkey_king_wukongs_command_custom_soldier",
+	"modifier_monkey_king_wukongs_command_custom_soldier_active",
+	"modifier_monkey_king_wukongs_command_custom_soldier_legendary",
+	"modifier_monkey_king_wukongs_command_custom_inactive",
+	"modifier_monkey_king_wukongs_command_custom_nodraw",
+	"modifier_monkey_king_innate_custom_clone",
+	"modifier_monkey_king_fur_army_soldier",
+	"modifier_monkey_king_fur_army_soldier_inactive",
+	"modifier_monkey_king_fur_army_soldier_in_position",
+}
+
+function M.is_mk_soldier(h)
+	if h == nil or NPC.GetUnitName(h) ~= "npc_dota_hero_monkey_king" then
+		return false
+	end
+	for i = 1, #MK_SOLDIER_MODS do
+		if NPC.HasModifier(h, MK_SOLDIER_MODS[i]) then
+			return true
+		end
+	end
+	if NPC.GetAbility(h, "monkey_king_wukongs_command_custom") == nil
+		and NPC.GetAbility(h, "monkey_king_jingu_mastery_custom") == nil
+		and NPC.GetAbility(h, "monkey_king_tree_dance_custom") == nil
+		and NPC.GetAbility(h, "monkey_king_wukongs_command") == nil
+		and NPC.GetAbility(h, "monkey_king_jingu_mastery") == nil then
+		return true
+	end
+	return false
+end
+
 function M.update()
 	if not Engine.IsInGame() then
 		M.in_game = false
@@ -64,12 +95,12 @@ function M.update()
 	if me ~= last_me then
 		last_me = me
 		M.me_name = NPC.GetUnitName(me)
-		M.me_team = Entity.GetTeamNum(me)
 		M.me_index = Entity.GetIndex(me)
 		M.me_player = Players.GetLocal()
 		M.me_pid = M.me_player ~= nil and (Player.GetPlayerID(M.me_player) or -1) or -1
 	end
 
+	M.me_team = Entity.GetTeamNum(me)
 	M.me_alive = Entity.IsAlive(me)
 	M.me_x, M.me_y, M.me_z = Entity.GetAbsOriginXYZ(me)
 
@@ -83,7 +114,9 @@ function M.update()
 	local all_heroes = Heroes.GetAll()
 	for i = 1, #all_heroes do
 		local h = all_heroes[i]
-		if h ~= nil and not NPC.IsIllusion(h) then
+		if h ~= nil and M.is_mk_soldier(h) then
+			-- Monkey King soldiers can appear as real hero entities.
+		elseif h ~= nil and not NPC.IsIllusion(h) then
 			ah = ah + 1
 			M.all_heroes[ah] = h
 			if h ~= me and Entity.IsAlive(h) and not Entity.IsDormant(h) then

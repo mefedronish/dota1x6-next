@@ -81,8 +81,30 @@ local hero_sk = use("heroes.sand_king")
 local hero_ta = use("heroes.templar_assassin")
 
 local script = {}
+local LOCAL_VER = tostring(use("core.ver") or "0.4.95"):gsub("^v", "")
+local INSTANCE_ID = tostring({}) .. "_" .. tostring(os.clock())
+local initialized = false
+local active_instance = false
+
+local function is_active_instance()
+	return active_instance
+end
 
 function script.OnScriptsLoaded()
+	if initialized then
+		log.info("duplicate load ignored", { version = LOCAL_VER })
+		return
+	end
+	if (type(_G) == "table" and _G["__X6_NEXT_ACTIVE"] ~= nil and _G["__X6_NEXT_ACTIVE"] ~= INSTANCE_ID)
+		or Menu.Find("Scripts", "1x6 Next", "Core") ~= nil then
+		log.info("duplicate script instance ignored", { skipped = LOCAL_VER })
+		return
+	end
+	if type(_G) == "table" then
+		_G["__X6_NEXT_ACTIVE"] = INSTANCE_ID
+	end
+	active_instance = true
+	initialized = true
 	dodger_db.init()
 	hud_toggles.init()
 	treads.init()
@@ -169,11 +191,20 @@ function script.OnScriptsLoaded()
 			}
 		end)
 	end
-	log.info("loaded", router.status())
+	local status = router.status()
+	status.version = LOCAL_VER
+	log.info("loaded", status)
+end
+
+function script.OnPreReload()
+	if active_instance and type(_G) == "table" and _G["__X6_NEXT_ACTIVE"] == INSTANCE_ID then
+		_G["__X6_NEXT_ACTIVE"] = nil
+	end
+	active_instance = false
 end
 
 function script.OnUpdate()
-	if not cfg.v.core.enabled then return end
+	if not is_active_instance() or not cfg.v.core.enabled then return end
 	local prof_on = cfg.v.core.profiler
 	local t0 = prof_on and log.now() or 0
 
@@ -192,6 +223,7 @@ function script.OnUpdate()
 end
 
 function script.OnUpdateEx()
+	if not is_active_instance() then return end
 	updater.tick()
 	if not cfg.v.core.enabled then return end
 	local prof_on = cfg.v.core.profiler
@@ -209,7 +241,7 @@ function script.OnUpdateEx()
 end
 
 function script.OnDraw()
-	if not cfg.v.core.enabled then return end
+	if not is_active_instance() or not cfg.v.core.enabled then return end
 	if Engine.GetUIState() ~= Enum.UIState.DOTA_GAME_UI_DOTA_INGAME then return end
 	local prof_on = cfg.v.core.profiler
 	if prof_on then
@@ -225,7 +257,7 @@ function script.OnDraw()
 end
 
 function script.OnFrame()
-	if not cfg.v.core.enabled then return end
+	if not is_active_instance() or not cfg.v.core.enabled then return end
 	if #router.hooks.on_frame == 0 and router.active_hero == nil then return end
 	local prof_on = cfg.v.core.profiler
 	if prof_on then
@@ -238,42 +270,43 @@ function script.OnFrame()
 end
 
 function script.OnPrepareUnitOrders(data)
-	if not cfg.v.core.enabled then return true end
+	if not is_active_instance() or not cfg.v.core.enabled then return true end
 	return router.dispatch_blockable("on_order", data)
 end
 
 function script.OnModifierCreate(entity, modifier)
-	if not cfg.v.core.enabled then return end
+	if not is_active_instance() or not cfg.v.core.enabled then return end
 	if #router.hooks.on_modifier_create == 0 and router.active_hero == nil then return end
 	router.dispatch("on_modifier_create", entity, modifier)
 end
 
 function script.OnProjectile(data)
-	if not cfg.v.core.enabled then return end
+	if not is_active_instance() or not cfg.v.core.enabled then return end
 	combat_core.on_projectile(data)
 	if #router.hooks.on_projectile == 0 and router.active_hero == nil then return end
 	router.dispatch("on_projectile", data)
 end
 
 function script.OnLinearProjectileCreate(data)
-	if not cfg.v.core.enabled then return end
+	if not is_active_instance() or not cfg.v.core.enabled then return end
 	if #router.hooks.on_linear_projectile_create == 0 and router.active_hero == nil then return end
 	router.dispatch("on_linear_projectile_create", data)
 end
 
 function script.OnLinearProjectileDestroy(data)
-	if not cfg.v.core.enabled then return end
+	if not is_active_instance() or not cfg.v.core.enabled then return end
 	if #router.hooks.on_linear_projectile_destroy == 0 and router.active_hero == nil then return end
 	router.dispatch("on_linear_projectile_destroy", data)
 end
 
 function script.OnParticleCreate(data)
-	if not cfg.v.core.enabled then return end
+	if not is_active_instance() or not cfg.v.core.enabled then return end
 	if #router.hooks.on_particle_create == 0 and router.active_hero == nil then return end
 	router.dispatch("on_particle_create", data)
 end
 
 function script.OnParticleUpdate(data)
+	if not is_active_instance() then return end
 	if not dodger.watching_particles and not fow_radar.watching_particles then return end
 	if not cfg.v.core.enabled then return end
 	if dodger.watching_particles then dodger.on_particle_update(data) end
@@ -281,17 +314,19 @@ function script.OnParticleUpdate(data)
 end
 
 function script.OnParticleUpdateEntity(data)
+	if not is_active_instance() then return end
 	if not fow_radar.watching_entity_particles or not cfg.v.core.enabled then return end
 	fow_radar.on_particle_update_entity(data)
 end
 
 function script.OnParticleDestroy(data)
+	if not is_active_instance() then return end
 	if not fow_radar.watching_destroy or not cfg.v.core.enabled then return end
 	fow_radar.on_particle_destroy(data)
 end
 
 function script.OnEntityHurt(data)
-	if not cfg.v.core.enabled or data == nil then return end
+	if not is_active_instance() or not cfg.v.core.enabled or data == nil then return end
 	if data.target == ctx.me then
 		if #router.hooks.on_entity_hurt == 0 and router.active_hero == nil then return end
 		router.dispatch("on_entity_hurt", data)
@@ -301,21 +336,24 @@ function script.OnEntityHurt(data)
 end
 
 function script.OnUnitAnimation(data)
+	if not is_active_instance() then return end
 	if not armlet.watching_anim or not cfg.v.core.enabled then return end
 	armlet.on_unit_animation(data)
 end
 
 function script.OnUnitAnimationEnd(data)
+	if not is_active_instance() then return end
 	if not armlet.watching_anim or not cfg.v.core.enabled then return end
 	armlet.on_unit_animation_end(data)
 end
 
 function script.OnKeyEvent(data)
-	if not cfg.v.core.enabled then return true end
+	if not is_active_instance() or not cfg.v.core.enabled then return true end
 	return router.dispatch_blockable("on_key", data)
 end
 
 function script.OnGameEnd()
+	if not is_active_instance() then return end
 	menu.on_game_end()
 	router.reset()
 	combat_core.reset()

@@ -20,7 +20,7 @@ local MANIFEST_PATH = "src/manifest.json"
 local META_DB_PATH = "src/features/meta_db.json"
 local RELEASE_DL_FMT = "https://github.com/" .. REPO .. "/releases/download/v%s/dota1x6_next.lua"
 local LATEST_DL_URL = "https://github.com/" .. REPO .. "/releases/latest/download/dota1x6_next.lua"
-local LOCAL_VER = tostring(use("core.ver") or "0.4.61")
+local LOCAL_VER = tostring(use("core.ver") or "0.4.61"):gsub("^v", "")
 local STORE_NS = "meta_db_override"
 local GIVE_UP_SEC = 60
 
@@ -29,6 +29,8 @@ local ST = {
 	meta_labels = {},
 	script_busy = false,
 	meta_busy = false,
+	script_seq = 0,
+	meta_seq = 0,
 	script_busy_since = 0,
 	meta_busy_since = 0,
 	reload_at = 0,
@@ -146,8 +148,11 @@ local function resolve_script_path()
 	local dir = get_cheat_dir()
 	if dir ~= "" then
 		local p = dir .. "\\scripts\\dota1x6_next.lua"
-		ST.script_path = p
-		return p
+		local src = read_file(p)
+		if src and src:find("Built automatically by tools/build.py", 1, true) and src:find('return use("main")', math.max(1, #src - 250), true) then
+			ST.script_path = p
+			return p
+		end
 	end
 	ST.script_path = false
 	return nil
@@ -302,6 +307,7 @@ function M.tick()
 	if ST.reload_at > 0 and t >= ST.reload_at then
 		ST.reload_at = 0
 		if Engine and type(Engine.ReloadScriptSystem) == "function" then
+			log.info("script reload requested", { version = LOCAL_VER })
 			Engine.ReloadScriptSystem()
 		end
 		return
@@ -333,16 +339,19 @@ function M.bind_meta_label(w)
 end
 
 function M.update_meta_db()
-	if ST.meta_busy then return end
+	if ST.meta_busy or ST.reload_at > 0 then return end
 	if not HTTP or type(HTTP.Request) ~= "function" then
 		set_meta_status(is_ru() and "HTTP API недоступен" or "HTTP API unavailable")
 		return
 	end
 	ST.meta_busy = true
+	ST.meta_seq = ST.meta_seq + 1
+	local seq = ST.meta_seq
 	ST.meta_busy_since = os.clock()
 	set_meta_status(is_ru() and "Загрузка базы Meta..." or "Downloading Meta DB...")
 	local start_mirror = store.read_int(STORE_NS, "mirror", 1)
 	fetch_with_mirrors(META_DB_PATH, "x6_upd_meta", 25, start_mirror, parse_meta_db, function(ok, body, tbl, err)
+		if seq ~= ST.meta_seq or not ST.meta_busy or ST.reload_at > 0 then return end
 		ST.meta_busy = false
 		ST.meta_busy_since = 0
 		if not ok or tbl == nil then
@@ -363,14 +372,15 @@ function M.update_meta_db()
 	end)
 end
 
-local function download_and_install(target_ver, url, is_fallback)
+local function download_and_install(target_ver, url, is_fallback, seq)
 	set_script_status((is_ru() and "Загрузка v" or "Downloading v") .. target_ver .. "...")
 	local ok_req = HTTP.Request("GET", url, { timeout = 30 }, function(res)
+		if seq ~= ST.script_seq or not ST.script_busy or ST.reload_at > 0 then return end
 		local cb_ok, cb_err = pcall(function()
 			local code = res and tonumber(res.code) or 0
 			local body = res and res.response or nil
 			if code ~= 200 and not is_fallback then
-				download_and_install(target_ver, LATEST_DL_URL, true)
+				download_and_install(target_ver, LATEST_DL_URL, true, seq)
 				return
 			end
 			ST.script_busy = false
@@ -410,7 +420,15 @@ local function download_and_install(target_ver, url, is_fallback)
 			end
 			local path = resolve_script_path()
 			if path == nil then
+				log.info("script update path unresolved", { version = LOCAL_VER })
 				set_script_status(is_ru() and "Папка Umbrella недоступна" or "Cheat directory unavailable")
+				return
+			end
+			local current = read_file(path)
+			local old_ver = current and current:match('__cache%["core%.ver"%]%s*=%s*"v?([^"]+)"')
+			if old_ver ~= LOCAL_VER or not current:find("Built automatically by tools/build.py", 1, true) then
+				set_script_status(is_ru() and "Файл изменился, перезагрузите скрипт" or "File changed, reload the script")
+				log.info("script update file mismatch", { version = LOCAL_VER, disk = tostring(old_ver) })
 				return
 			end
 			local tmp = path .. ".tmp"
@@ -420,19 +438,29 @@ local function download_and_install(target_ver, url, is_fallback)
 				log.info("script update tmp write failed", { path = tmp, err = tostring(werr) })
 				return
 			end
-			os.remove(path)
-			local moved = os.rename(tmp, path)
-			if not moved then
-				local dwok, dwerr = write_file(path, body)
+			local previous = path .. ".previous"
+			if read_file(tmp) ~= body or not os.rename(path, previous) then
 				os.remove(tmp)
-				if not dwok then
-					set_script_status((is_ru() and "Ошибка записи: " or "Write error: ") .. tostring(dwerr))
-					log.info("script update write failed", { path = path, err = tostring(dwerr) })
-					return
-				end
+				set_script_status(is_ru() and "Не удалось подготовить замену" or "Could not stage replacement")
+				log.info("script update staging failed", { version = LOCAL_VER })
+				return
 			end
+			local moved, merr = os.rename(tmp, path)
+			if not moved then
+				local restored = os.rename(previous, path)
+				os.remove(tmp)
+				if not restored then
+					set_script_status(is_ru() and "Восстановите файл из .previous" or "Recover script from .previous")
+				else
+					set_script_status(is_ru() and "Возвращена предыдущая версия" or "Previous version restored")
+				end
+				log.info("script update failed", { restored = restored == true, err = tostring(merr) })
+				return
+			end
+			os.remove(previous)
 			set_script_status((is_ru() and "Обновлено до v" or "Updated to v") .. target_ver .. (is_ru() and " - перезагрузка..." or " - reloading..."))
-			log.info("script updated", { ver = target_ver, path = path, len = #body })
+			log.info("script updated", { ver = dl_ver, previous = LOCAL_VER, len = #body })
+			ST.meta_busy = false
 			ST.reload_at = os.clock() + 1.0
 		end)
 		if not cb_ok then
@@ -450,15 +478,18 @@ local function download_and_install(target_ver, url, is_fallback)
 end
 
 function M.check_and_update_script()
-	if ST.script_busy then return end
+	if ST.script_busy or ST.reload_at > 0 then return end
 	if not HTTP or type(HTTP.Request) ~= "function" then
 		set_script_status(is_ru() and "HTTP API недоступен" or "HTTP API unavailable")
 		return
 	end
 	ST.script_busy = true
+	ST.script_seq = ST.script_seq + 1
+	local seq = ST.script_seq
 	ST.script_busy_since = os.clock()
 	set_script_status(is_ru() and "Проверка обновлений..." or "Checking for updates...")
 	fetch_with_mirrors(MANIFEST_PATH, "x6_upd_manifest", 15, 1, parse_manifest_ver, function(ok, _body, remote_ver, err)
+		if seq ~= ST.script_seq or not ST.script_busy or ST.reload_at > 0 then return end
 		if not ok or remote_ver == nil then
 			ST.script_busy = false
 			ST.script_busy_since = 0
@@ -467,15 +498,22 @@ function M.check_and_update_script()
 			return
 		end
 		local cmp = cmp_ver(remote_ver, LOCAL_VER)
+		if cmp < 0 then
+			ST.script_busy = false
+			ST.script_busy_since = 0
+			ST.reinstall_until = 0
+			set_script_status((is_ru() and "Локальная версия новее: v" or "Local version is newer: v") .. LOCAL_VER)
+			return
+		end
 		if cmp > 0 then
 			ST.reinstall_until = 0
-			download_and_install(remote_ver, RELEASE_DL_FMT:format(remote_ver), false)
+			download_and_install(remote_ver, RELEASE_DL_FMT:format(remote_ver), false, seq)
 			return
 		end
 		local now_t = os.clock()
 		if ST.reinstall_until > now_t then
 			ST.reinstall_until = 0
-			download_and_install(remote_ver, RELEASE_DL_FMT:format(remote_ver), false)
+			download_and_install(remote_ver, RELEASE_DL_FMT:format(remote_ver), false, seq)
 			return
 		end
 		ST.reinstall_until = now_t + 10

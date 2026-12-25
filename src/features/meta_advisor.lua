@@ -233,6 +233,16 @@ function M.reset_pos()
 end
 
 function F.reset_match_state()
+	ST.visible = false
+	ST.drag = false
+	ST.shop_paused = false
+	ST.pid_team = {}
+	ST.pid_team_ver = -1
+	ST.last_net_ver = -1
+	ST.next_tick = 0
+	ST.collect_after = 0
+	ST.last_log_sig = ""
+	ST.last_log_t = 0
 	ST.lp = -1
 	ST.lt = -1
 	ST.my_hid = nil
@@ -494,9 +504,8 @@ function F.build_scout_row(pid, v, sdata, sub, lpo, now)
 	local picked = type(v.picked_hero) == "string" and v.picked_hero or nil
 
 	if cfg.v.meta.lobby_scout_builds and steamid ~= "" and not ST.scout_queried[steamid] and now >= ST.next_scout_req then
-		ST.scout_queried[steamid] = true
 		ST.next_scout_req = now + 1.5
-		net.send_custom("mm_1x6_player_heroes", { account = steamid })
+		ST.scout_queried[steamid] = net.send_custom("mm_1x6_player_heroes", { account = steamid })
 	end
 
 	local target_hero = picked or (top3[1] and top3[1].unit or nil)
@@ -515,14 +524,20 @@ function F.build_scout_row(pid, v, sdata, sub, lpo, now)
 end
 
 function F.update_lobby_scout(now)
+	local builds = cfg.v.meta.lobby_scout_builds
 	if not cfg.v.meta.lobby_scout then
-		ST.scout_rows = {}
+		if #ST.scout_rows > 0 then ST.scout_rows = {} end
+		ST.last_scout_ver = -1
 		return
 	end
-	if net.version == ST.last_scout_ver and not cfg.v.meta.lobby_scout_builds then
+	if ST.last_scout_ver == net.version and ST.scout_builds == builds and ST.scout_lp == ST.lp and ST.scout_lt == ST.lt
+		and (not builds or now < ST.next_scout_req) then
 		return
 	end
 	ST.last_scout_ver = net.version
+	ST.scout_builds = builds
+	ST.scout_lp = ST.lp
+	ST.scout_lt = ST.lt
 
 	local cp = type(net.data.custom_pick) == "table" and net.data.custom_pick or {}
 	local lobby = type(cp.player_lobby) == "table" and cp.player_lobby.lobby_players or nil
@@ -560,6 +575,9 @@ function F.update_lobby_scout(now)
 		return a.pid < b.pid
 	end)
 	ST.scout_rows = rows
+	if builds and ST.next_scout_req <= now then
+		ST.next_scout_req = now + 1.5
+	end
 end
 
 function F.recompute_pick()
@@ -687,9 +705,14 @@ function F.collect_state()
 	local ui_ingame = Engine.GetUIState() == Enum.UIState.DOTA_GAME_UI_DOTA_INGAME
 	if not in_game and ST.was_in_game then
 		ST.was_in_game = false
+		ST.mode = "hidden"
 		F.reset_match_state()
 	end
 	if not ui_ingame then
+		if not in_game and ST.mode ~= "hidden" then
+			ST.mode = "hidden"
+			F.reset_match_state()
+		end
 		return "hidden", nil, {}, {}, {}, nil, {}, "", ""
 	end
 	local cp = type(net.data.custom_pick) == "table" and net.data.custom_pick or {}
@@ -697,11 +720,16 @@ function F.collect_state()
 	local in_session = in_game or F.has_pick_panel() or cp.pick_state ~= nil or lobby ~= nil or next(net.data.players_heroes) ~= nil
 
 	if not in_session then
+		if ST.mode ~= "hidden" then
+			ST.mode = "hidden"
+			F.reset_match_state()
+		end
 		return "hidden", nil, {}, {}, {}, nil, {}, "", ""
 	end
-	ST.was_in_game = true
+	ST.was_in_game = in_game
 
-	local me = in_game and Heroes.GetLocal() or nil
+	local me = in_game and ctx.me or nil
+	if me ~= nil and not Entity.IsEntity(me) then me = nil end
 
 	local lp = net.data.local_player_id
 	if (lp == nil or lp < 0) and in_game then
@@ -729,7 +757,7 @@ function F.collect_state()
 	ST.lt = lt
 
 	local pid_team = ST.pid_team
-	if type(lobby) == "table" then
+	if type(lobby) == "table" and (not in_game or ST.pid_team_ver ~= net.version) then
 		for k, v in pairs(lobby) do
 			local pid = tonumber(k)
 			if pid ~= nil and type(v) == "table" and v.player_team ~= nil then
@@ -744,8 +772,11 @@ function F.collect_state()
 			local p = all_pl[i]
 			if p ~= nil then
 				local pid = Player.GetPlayerID(p)
-				if pid ~= nil and pid >= 0 and pid_team[pid] == nil then
-					pid_team[pid] = Entity.GetTeamNum(p)
+				if pid ~= nil and pid >= 0 then
+					local team = Entity.GetTeamNum(p)
+					if team ~= nil and team >= 2 then
+						pid_team[pid] = team
+					end
 				end
 			end
 		end
@@ -807,7 +838,7 @@ function F.collect_state()
 		local all_heroes = ctx.all_heroes
 		for i = 1, #all_heroes do
 			local h = all_heroes[i]
-			if h ~= nil and h ~= me and not NPC.IsIllusion(h) then
+			if h ~= nil and h ~= me and Entity.IsEntity(h) and not ctx.is_mk_soldier(h) then
 				local ht = Entity.GetTeamNum(h)
 				if lt < 0 or ht ~= lt then
 					local hid = DB.hero_idx[NPC.GetUnitName(h)]
@@ -1320,21 +1351,25 @@ end
 
 function M.on_update_ex(now)
 	local m = cfg.v.meta
-	if not m.enabled then
+	if not m.enabled or (not m.match and not m.pick) then
 		ST.mode = "hidden"
+		ST.visible = false
+		ST.drag = false
 		return
 	end
-	if ST.mode == "match" and m.shop_only and not Engine.IsShopOpen() then
-		ST.next_tick = now + 0.35
+	if ST.mode == "match" and m.match and m.shop_only and ctx.in_game and ctx.me ~= nil and not Engine.IsShopOpen() then
+		ST.shop_paused = true
+		ST.visible = false
+		ST.drag = false
 		return
 	end
-	local net_changed = (net.version ~= ST.last_net_ver)
-	if ST.mode == "match" then
-		if not net_changed and now < ST.next_tick then return end
-	elseif now < ST.next_tick then
+	local dirty = (net.version ~= ST.last_net_ver and ST.mode == "match")
+	if not ST.shop_paused and now < ST.next_tick and (not dirty or now < (ST.collect_after or 0)) then
 		return
 	end
+	ST.shop_paused = false
 	ST.last_net_ver = net.version
+	ST.collect_after = now + 0.25
 	ST.next_tick = now + (ST.mode == "match" and 1.0 or 0.25)
 
 	local mode, my_hid, enemies, unavail, owned, det_tal, det_tals, det_sig, owned_sig = F.collect_state()
@@ -1373,7 +1408,8 @@ function M.on_update_ex(now)
 
 	if mode == "pick" then
 		F.update_lobby_scout(now)
-	else
+	elseif ST.last_scout_ver ~= -1 then
+		ST.last_scout_ver = -1
 		ST.scout_rows = {}
 	end
 
@@ -1404,7 +1440,7 @@ end
 function M.on_frame(ctx)
 	ST.visible = false
 	if ST.mode == "hidden" or not cfg.v.meta.enabled then return end
-	if Engine.GetUIState() ~= Enum.UIState.DOTA_GAME_UI_DOTA_INGAME then return end
+	if Engine.GetUIState() ~= Enum.UIState.DOTA_GAME_UI_DOTA_INGAME then ST.drag = false; return end
 	if ST.mode == "pick" and not cfg.v.meta.pick then return end
 	if ST.mode == "match" and not cfg.v.meta.match then return end
 	if ST.mode == "match" and cfg.v.meta.shop_only and ctx ~= nil and ctx.me ~= nil and not Engine.IsShopOpen() then
@@ -1571,10 +1607,6 @@ function M.on_game_end()
 	F.reset_match_state()
 	ST.mode = "hidden"
 	ST.was_in_game = false
-	ST.next_tick = 0
-	ST.last_net_ver = -1
-	ST.pid_team = {}
-	ST.pid_team_ver = -1
 	ST.hero_icons = {}
 	ST.item_icons = {}
 end
@@ -1584,11 +1616,8 @@ function M.set_db(new_db)
 		return false
 	end
 	DB = new_db
-	ST.last_sig = ""
-	ST.next_tick = 0
-	ST.pick_rows = {}
-	ST.pick_preview_items = {}
-	ST.match_view = nil
+	F.reset_match_state()
+	ST.mode = "hidden"
 	return true
 end
 

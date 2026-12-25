@@ -202,6 +202,7 @@ local function run_unit(unit, is_clone, target, ctx, hcfg, main_hero)
 		use_eblade = true,
 		stagger_cc = true,
 		allow_mom = false,
+		is_clone = is_clone,
 		id = is_clone and "x6_awc_it" or "x6_aw_it",
 	}) then
 		return
@@ -220,7 +221,7 @@ local function run_unit(unit, is_clone, target, ctx, hcfg, main_hero)
 				local q_beh = Ability.GetBehavior(ab_q, false) or 0
 				local q_rng = combat.cast_range(ab_q, 600) + bonus + hull
 				local cp = Ability.GetCastPoint(ab_q, true) or 0.3
-				if (q_beh & K.AB_POINT) ~= 0 then
+				if (q_beh & K.AB_POINT) ~= 0 or combat.has_talent(main_hero, "modifier_arc_warden_flux_7") or combat.has_talent(unit, "modifier_arc_warden_flux_7") then
 					local q_mode = hcfg.flux_leg_mode or 0
 					local want_self = (q_mode == 2) or (q_mode == 0 and dist <= 450)
 					if want_self and not NPC.HasModifier(unit, K.MOD_FLUX_LEG) then
@@ -357,7 +358,7 @@ local function run_unit(unit, is_clone, target, ctx, hcfg, main_hero)
 	end
 
 	orb_opts.is_clone = is_clone
-	orb_opts.orbwalk = is_clone and hcfg.clone_orbwalk or hcfg.orbwalk
+	orb_opts.orbwalk = (is_clone and hcfg.clone_orbwalk) or (not is_clone and hcfg.orbwalk)
 	orb_opts.approach_range = app_range
 	combat.orbwalk(unit, target, ctx, hcfg, orb_opts)
 end
@@ -366,6 +367,7 @@ function M.on_update(ctx)
 	local hcfg = cfg.v.heroes.arc_warden
 	if not hcfg.enabled or not ctx.in_game or not ctx.me_alive or ctx.me == nil then
 		if ST.clone ~= nil or ST.target ~= nil or ST.clone_target ~= nil then M.on_deactivate() end
+		aw_farm.sync_clone(nil, ctx.now)
 		return
 	end
 
@@ -382,6 +384,7 @@ function M.on_update(ctx)
 	local want_hud = cfg.v.overlay.enabled and cfg.v.overlay.farm_hud
 	local clone = (use_clone and (main_down or clone_only_down or (hcfg.clone_cast_mode == 0) or farm_active or want_hud)) and find_clone(me, ctx) or nil
 	farm_core.set_clone(clone)
+	aw_farm.sync_clone(farm_active and clone or nil, ctx.now)
 
 	if main_down or clone_only_down then
 		combat.mark_combo_active(ctx.now)
@@ -444,6 +447,21 @@ function M.on_update(ctx)
 		return
 	end
 
+	if farm_active and clone ~= nil then
+		local enemy = aw_farm.fight_target(clone, ctx, hcfg)
+		if enemy ~= nil then
+			ST.clone_target = enemy
+			if NPC.IsVisible(enemy) and not orders.has_pending(clone) and not NPC.IsChannellingAbility(clone) then
+				run_unit(clone, true, enemy, ctx, hcfg, me)
+				combat.micro_illusions(clone, enemy, ctx)
+			end
+			return
+		end
+		ST.clone_target = nil
+		aw_farm.tick(me, clone, ctx, hcfg)
+		return
+	end
+
 	if use_clone and hcfg.clone_cast_mode == 0 and clone ~= nil then
 		local c_tgt = acquire_clone_target(clone, ctx, hcfg)
 		ST.clone_target = c_tgt
@@ -455,9 +473,6 @@ function M.on_update(ctx)
 	else
 		ST.clone_target = nil
 		combat.release_target("aw_clone")
-	end
-	if aw_farm.is_active(hcfg) and clone ~= nil then
-		aw_farm.tick(me, clone, ctx, hcfg)
 	end
 end
 
@@ -488,7 +503,8 @@ function M.on_draw(ctx)
 	if draw_main then
 		combat.draw_target(ctx.me, ST.target, hcfg, "Arc", true, 0)
 	end
-	if hcfg.use_clone and hcfg.clone_draw_target and ST.clone_target ~= nil and ST.clone ~= nil and Entity.IsAlive(ST.clone) then
+	if hcfg.use_clone and hcfg.clone_draw_target and ST.clone_target ~= nil and ST.clone ~= nil
+		and Entity.IsEntity(ST.clone) and Entity.IsAlive(ST.clone) and Entity.IsEntity(ST.clone_target) then
 		local y_off = (draw_main and ST.target == ST.clone_target) and 22 or 0
 		combat.draw_target(ST.clone, ST.clone_target, hcfg, "Clone", true, y_off)
 	end

@@ -46,6 +46,14 @@ local K = {
 	FORCE_PURGABLE_MODS = {
 		modifier_item_alchemist_gold_khanda_root = true,
 	},
+	CREEP_AOES = {
+		neutral_centaur_stun = { key = "aoe", def = 250 },
+		neutral_ursa_clap = { key = "aoe", def = 250 },
+		neutral_prawler_clap = { key = "aoe", def = 350 },
+		neutral_frostgolem_root = { key = "radius", def = 250 },
+		neutral_eimermole_slam = { key = "radius", def = 275 },
+		neutral_ogre_seal_flop = { key = "radius", def = 275 },
+	},
 }
 
 local modifier_state = Enum.ModifierState
@@ -86,6 +94,7 @@ local ST = {
 	projs = {},
 	lins = {},
 	aoes = {},
+	creep_aoes = {},
 	windups = {},
 	delayed = {},
 	threats = {},
@@ -1160,6 +1169,24 @@ function F.update_delayed_debuffs(ctx)
 	end
 end
 
+local function dispel_source_ok(caster, ab, me, known)
+	if caster ~= nil and Entity.IsEntity(caster) then
+		if Entity.IsSameTeam(caster, me) then return false end
+		if Entity.IsHero(caster) then return true end
+		if NPC.IsCreep(caster) or NPC.IsNeutral(caster) then
+			return cfg.v.dodger.creep_dispel == true
+		end
+		return known or cfg.v.dodger.creep_dispel == true
+	end
+	if ab ~= nil and Entity.IsAbility(ab) then
+		local aname = Ability.GetName(ab) or ""
+		if aname:sub(1, 8) == "neutral_" or aname:sub(1, 7) == "patrol_" then
+			return cfg.v.dodger.creep_dispel == true
+		end
+	end
+	return known
+end
+
 function F.dispel_targets(me, now)
 	local basic, strong = nil, nil
 	local bn, sn = 0, 0
@@ -1177,10 +1204,10 @@ function F.dispel_targets(me, now)
 				if (ST.dispel_tried[mkey] or 0) <= now then
 					local caster = Modifier.GetCaster(mod)
 					local die = Modifier.GetDieTime(mod) or -1
-					if (caster == nil or not Entity.IsEntity(caster) or not Entity.IsSameTeam(caster, me))
+					local ab = Modifier.GetAbility(mod)
+					if dispel_source_ok(caster, ab, me, sp ~= nil or K.FORCE_PURGABLE_MODS[name] == true)
 						and (die < 0 or die > now + 0.18) then
 						local forced = (K.FORCE_PURGABLE_MODS[name] == true)
-						local ab = Modifier.GetAbility(mod)
 						local dispel = K.DISPEL.SPELL_DISPELLABLE_NONE
 						if ab ~= nil and Entity.IsAbility(ab) then
 							dispel = Ability.GetDispellableType(ab, false) or K.DISPEL.SPELL_DISPELLABLE_NONE
@@ -1564,6 +1591,29 @@ function M.on_modifier_create(entity, modifier)
 		return
 	end
 
+	if mname == "modifier_neutral_cast" and dg.creep_dodge and dg.use_sidestep
+		and (NPC.IsNeutral(entity) or NPC.IsCreep(entity)) then
+		local ab = Modifier.GetAbility(modifier)
+		local die = Modifier.GetDieTime(modifier)
+		if ab ~= nil and Entity.IsAbility(ab) and die ~= nil and die > 0 then
+			local aname = Ability.GetName(ab)
+			local cspec = K.CREEP_AOES[aname]
+			if cspec ~= nil then
+				local idx = Entity.GetIndex(entity)
+				ST.creep_aoes[idx] = {
+					source = entity,
+					hit = die,
+					kind = "creep",
+					id = aname,
+					key = "creep_" .. tostring(idx) .. "_" .. tostring(math.floor(die * 10)),
+					scfg = { sidestep = true },
+					radius = combat.special(ab, cspec.key, cspec.def),
+				}
+			end
+		end
+		return
+	end
+
 	if Entity.IsHero(entity) then
 		if not dg.dodge_aoe then return end
 		local sp_wu = ddb.BY_WINDUP[mname]
@@ -1855,6 +1905,40 @@ local function threat_order(a, b)
 	return a.key < b.key
 end
 
+local function step_creep_aoes(ctx, dg)
+	if not dg.creep_dodge or not dg.use_sidestep then
+		if next(ST.creep_aoes) ~= nil then ST.creep_aoes = {} end
+		return false
+	end
+	local now = ctx.now
+	local hull = NPC.GetHullRadius(ctx.me) or 0
+	local best = nil
+	for idx, s in pairs(ST.creep_aoes) do
+		local src = s.source
+		if now >= s.hit or src == nil or not Entity.IsEntity(src)
+			or not Entity.IsAlive(src) or Entity.IsDormant(src)
+			or not NPC.HasModifier(src, "modifier_neutral_cast") then
+			ST.creep_aoes[idx] = nil
+		else
+			local sx, sy = Entity.GetAbsOriginXYZ(src)
+			local dx, dy = ctx.me_x - sx, ctx.me_y - sy
+			local d = math.sqrt(dx * dx + dy * dy)
+			local r = s.radius + hull
+			if d > 1 and d <= r and not F.is_me_already_safe(ctx.me, s) then
+				s.sx, s.sy, s.d, s.r, s.dx, s.dy = sx, sy, d, r, dx, dy
+				if best == nil or s.hit < best.hit then
+					best = s
+				end
+			end
+		end
+	end
+	if best == nil then return false end
+	best.esc_x = best.sx + best.dx * (best.r + 25) / best.d
+	best.esc_y = best.sy + best.dy * (best.r + 25) / best.d
+	best.tti = best.hit - now
+	return F.try_sidestep(ctx, dg, best, (ctx.ping or 0) + 0.07)
+end
+
 function M.on_update(ctx)
 	local dg = cfg.v.dodger
 	if not dg.enabled or not ctx.in_game or not ctx.me_alive or ctx.me == nil then
@@ -1886,6 +1970,7 @@ function M.on_update(ctx)
 	F.update_delayed_debuffs(ctx)
 
 	if not allow_order then return end
+	if ST.threat_count == 0 and next(ST.creep_aoes) ~= nil and step_creep_aoes(ctx, dg) then return end
 	if ST.threat_count == 0 and (not dg.auto_dispel or not next(ST.dispel_watch)
 		or (not ST.dispel_dirty and now < ST.next_dispel_scan)) then return end
 	F.scan_my_tools(ctx.me, now)
@@ -1997,6 +2082,7 @@ function M.on_game_end()
 	ST.projs = {}
 	ST.lins = {}
 	ST.aoes = {}
+	ST.creep_aoes = {}
 	ST.windups = {}
 	ST.delayed = {}
 	ST.threats = {}
