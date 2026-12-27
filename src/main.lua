@@ -1,15 +1,19 @@
 local cfg = use("core.cfg")
 local log = use("core.log")
 local updater = use("core.updater")
+local umbrella = use("core.umbrella")
 local ctx = use("core.ctx")
 local orders = use("core.orders")
 local net = use("core.net")
 local router = use("core.router")
 local recorder = use("core.recorder")
+local update_banner = use("ui.update_banner")
 local hud_toggles = use("ui.hud_toggles")
 local menu = use("ui.menu")
 local overlay = use("features.overlay")
 local lethal_hud = use("features.lethal_hud")
+local pve_combo = use("features.pve_combo")
+local afk_farm = use("features.afk_farm")
 local farm_hud = use("features.farm_hud")
 local dodger_db = use("features.dodger_db")
 local dodger_ui = use("features.dodger_ui")
@@ -112,6 +116,8 @@ function script.OnScriptsLoaded()
 	menu.init()
 	router.add_feature(overlay, "overlay")
 	router.add_feature(lethal_hud, "lethal_hud")
+	router.add_feature(pve_combo, "pve_combo")
+	router.add_feature(afk_farm, "afk_farm")
 	router.add_feature(farm_hud, "farm_hud")
 	router.add_feature(dodger, "dodger")
 	router.add_feature(dodger_ui, "dodger_ui")
@@ -197,6 +203,7 @@ function script.OnScriptsLoaded()
 end
 
 function script.OnPreReload()
+	if active_instance then umbrella.on_game_end() end
 	if active_instance and type(_G) == "table" and _G["__X6_NEXT_ACTIVE"] == INSTANCE_ID then
 		_G["__X6_NEXT_ACTIVE"] = nil
 	end
@@ -210,6 +217,7 @@ function script.OnUpdate()
 
 	if ctx.update() then
 		if router.sync_hero(ctx.me_name) then
+			umbrella.on_hero(ctx.me_name)
 			menu.sync_hero(ctx.me_name)
 		end
 	end
@@ -228,6 +236,7 @@ function script.OnUpdateEx()
 	if not cfg.v.core.enabled then return end
 	local prof_on = cfg.v.core.profiler
 	local now = log.now()
+	if umbrella.verify_at and now >= umbrella.verify_at then umbrella.recheck() end
 	if prof_on then
 		local t_net = now
 		net.tick(now)
@@ -241,7 +250,9 @@ function script.OnUpdateEx()
 end
 
 function script.OnDraw()
-	if not is_active_instance() or not cfg.v.core.enabled then return end
+	if not is_active_instance() then return end
+	update_banner.on_draw()
+	if not cfg.v.core.enabled then return end
 	if Engine.GetUIState() ~= Enum.UIState.DOTA_GAME_UI_DOTA_INGAME then return end
 	local prof_on = cfg.v.core.profiler
 	if prof_on then
@@ -307,10 +318,11 @@ end
 
 function script.OnParticleUpdate(data)
 	if not is_active_instance() then return end
-	if not dodger.watching_particles and not fow_radar.watching_particles then return end
+	if not dodger.watching_particles and not fow_radar.watching_particles and not chain_control.watching_particles then return end
 	if not cfg.v.core.enabled then return end
 	if dodger.watching_particles then dodger.on_particle_update(data) end
 	if fow_radar.watching_particles then fow_radar.on_particle_update(data) end
+	if chain_control.watching_particles then chain_control.on_particle_update(data) end
 end
 
 function script.OnParticleUpdateEntity(data)
@@ -348,12 +360,15 @@ function script.OnUnitAnimationEnd(data)
 end
 
 function script.OnKeyEvent(data)
-	if not is_active_instance() or not cfg.v.core.enabled then return true end
+	if not is_active_instance() then return true end
+	if not update_banner.on_key(data) then return false end
+	if not cfg.v.core.enabled then return true end
 	return router.dispatch_blockable("on_key", data)
 end
 
 function script.OnGameEnd()
 	if not is_active_instance() then return end
+	umbrella.on_game_end()
 	menu.on_game_end()
 	router.reset()
 	combat_core.reset()

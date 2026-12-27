@@ -5,6 +5,7 @@ local M = {}
 M.v = {
 	core = {
 		enabled = true,
+		pause_umbrella = false,
 		debug = false,
 		profiler = false,
 		profiler_hud = false,
@@ -35,6 +36,8 @@ M.v = {
 		auto_dispel = true,
 		creep_dispel = false,
 		creep_dodge = false,
+		anti_init = true,
+		anti_init_range = 650,
 		items = true,
 		spells = true,
 		use_bkb = true,
@@ -65,6 +68,11 @@ M.v = {
 		orbs = true,
 		orbs_delay = 2,
 		orbs_deliver = true,
+		courier_burst = true,
+		illusion_farm = false,
+		illusion_farm_mode = 1,
+		illusion_farm_range = 3000,
+		illusion_farm_tiers = { easy = true, medium = true, hard = true, ancient = false },
 		gadget_refresh = false,
 		draft = false,
 		draft_heroes = {},
@@ -145,6 +153,40 @@ M.v = {
 		phase_en = true,
 		bottle_en = true,
 		bottle_pct = 70,
+	},
+	pve = {
+		enabled = true,
+		key_code = Enum.ButtonCode.KEY_NONE,
+		key_code_alt = Enum.ButtonCode.KEY_NONE,
+		on_hero_combo = true,
+		use_items = true,
+		use_spells = true,
+		ult_mode = 0,
+		range = 1200,
+		hover_radius = 220,
+		include_patrols = true,
+		include_neutrals = false,
+		use_bkb = false,
+		use_blink = false,
+		orbwalk = true,
+		draw_target = true,
+	},
+	farm = {
+		afk_enabled = false,
+		afk_key_code = Enum.ButtonCode.KEY_NONE,
+		afk_key_code_alt = Enum.ButtonCode.KEY_NONE,
+		afk_base_lead = 10,
+		afk_use_tp = true,
+		afk_spells = true,
+		afk_items = true,
+		afk_max_range = 3200,
+		afk_tiers = { easy = true, medium = true, hard = true, ancient = false },
+		afk_heal_hp = 35,
+		afk_min_mana = 30,
+		afk_danger_range = 1100,
+		afk_bounty = true,
+		afk_fight_duel = true,
+		afk_ult_boss = true,
 	},
 	heroes = use("core.cfg_heroes"),
 }
@@ -230,9 +272,9 @@ function M.bind_codes(widget, tbl, field)
 	end, true)
 end
 
-function M.label(parent, key, icon)
+function M.label(parent, key, icon, text)
 	local w = parent:Label(key, icon or "\u{f05a}")
-	loc.label(w, key)
+	loc.label(w, key, text)
 	return w
 end
 

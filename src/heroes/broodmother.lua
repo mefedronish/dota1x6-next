@@ -1,5 +1,7 @@
 local cfg = use("core.cfg")
+local ctx_mod = use("core.ctx")
 local orders = use("core.orders")
+local farm_core = use("core.farm_core")
 local combat = use("heroes.combat_core")
 
 local M = {}
@@ -12,11 +14,34 @@ local K = {
 	SHARD = "broodmother_shard_ability_custom",
 	MOD_HUNG = "modifier_broodmother_insatiable_hunger_custom",
 	MOD_WEB = "modifier_broodmother_spin_web_custom_buff",
+	SPIDER_CUSTOM = "npc_dota_broodmother_spiderling_custom",
+	SPIDER_VANILLA = "npc_dota_broodmother_spiderling",
 }
 
 local ST = {
 	target = nil,
+	next_sp_t = 0,
 }
+
+local function collect_spiders(me, player)
+	local out = {}
+	local n = 0
+	local npcs = NPCs.GetAll()
+	for i = 1, #npcs do
+		local u = npcs[i]
+		if u ~= nil and u ~= me and Entity.IsAlive(u) and Entity.IsSameTeam(u, me) then
+			local uname = NPC.GetUnitName(u)
+			if uname == K.SPIDER_CUSTOM or uname == K.SPIDER_VANILLA then
+				local owner = Entity.GetOwner(u)
+				if owner == me or owner == player then
+					n = n + 1
+					out[n] = u
+				end
+			end
+		end
+	end
+	return out, n
+end
 
 function M.on_update(ctx)
 	if not ctx.in_game or not ctx.me_alive or ctx.me == nil then
@@ -25,21 +50,50 @@ function M.on_update(ctx)
 	end
 
 	local hcfg = cfg.v.heroes.broodmother
+	local me = ctx.me
+	local now = ctx.now
 	if not combat.is_key_down(hcfg) then
 		if ST.target ~= nil then
 			combat.release_target("brood")
 			ST.target = nil
 		end
+		if hcfg.enabled and now >= ST.next_sp_t then
+			local want_farm = hcfg.spider_farm
+			local want_hud = cfg.v.overlay.enabled and cfg.v.overlay.farm_hud
+			if want_farm or want_hud then
+				ST.next_sp_t = now + 0.22
+				local list, n = collect_spiders(me, ctx.me_player)
+				if want_farm and n > 0 then
+					farm_core.run_summons(me, list, ctx, {
+						key = "bm_spiders",
+						mode = hcfg.spider_farm_mode or 0,
+						max_dist = hcfg.spider_farm_range or 3000,
+						tiers = hcfg.spider_farm_tiers,
+						dodge_stomp = true,
+						pull_low_hp = false,
+					})
+				elseif want_hud then
+					farm_core.update_idle_summary("bm_spiders", list, now, hcfg.spider_farm_mode or 0)
+				end
+			end
+		end
 		return
 	end
 
-	local me = ctx.me
-	local now = ctx.now
 	combat.mark_combo_active(now)
-	if combat.is_unit_busy(me) then return end
-
 	local target = combat.acquire_target(me, ctx, hcfg, "brood")
 	ST.target = target
+	if now >= ST.next_sp_t and ctx.me_player ~= nil then
+		ST.next_sp_t = now + 0.22
+		local list, n = collect_spiders(me, ctx.me_player)
+		farm_core.on_combo_active("bm_spiders", list, now)
+		if target ~= nil and hcfg.micro_spiders then
+			for i = 1, n do
+				orders.attack(ctx.me_player, list[i], target, orders.PRIO.COMBO, 0.12, 0.20, false, "x6_bm_sp")
+			end
+		end
+	end
+	if combat.is_unit_busy(me) then return end
 	if target == nil then return end
 
 	if combat.use_items(me, target, ctx, hcfg, {
@@ -132,6 +186,17 @@ function M.on_update(ctx)
 	combat.orbwalk(me, target, ctx, hcfg)
 end
 
+function M.on_order(data)
+	if data ~= nil and data.identifier ~= nil and data.identifier ~= "" then return true end
+	if data ~= nil and data.npc ~= nil then
+		local uname = NPC.GetUnitName(data.npc)
+		if uname == K.SPIDER_CUSTOM or uname == K.SPIDER_VANILLA then
+			farm_core.pause_unit(data.npc, ctx_mod.now + 2.5)
+		end
+	end
+	return true
+end
+
 function M.on_draw(ctx)
 	if not ctx.in_game or ST.target == nil then return end
 	local hcfg = cfg.v.heroes.broodmother
@@ -142,6 +207,7 @@ end
 function M.on_deactivate()
 	combat.release_target("brood")
 	ST.target = nil
+	ST.next_sp_t = 0
 end
 
 function M.on_game_end()

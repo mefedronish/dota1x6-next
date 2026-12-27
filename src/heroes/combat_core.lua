@@ -89,6 +89,14 @@ K.EXTRA_SKIP = {
 	necrolyte_death_seeker = true,
 	alchemist_unstable_concoction_throw = true,
 	alchemist_unstable_concoction_throw_custom = true,
+	jakiro_innate_custom = true,
+	monkey_king_innate_custom = true,
+	mars_bulwark_custom = true,
+	templar_assassin_trap_teleport_custom = true,
+	templar_assassin_self_trap_custom = true,
+	snapfire_gobble_up_custom = true,
+	life_stealer_infest_custom_legendary = true,
+	muerta_dead_shot_custom_proc = true,
 }
 
 K.EXTRA_SKIP_PREFIX = {
@@ -107,6 +115,8 @@ K.EXTRA_SKIP_SUFFIX = {
 	"_return",
 	"_destroy",
 	"_reunion",
+	"_exit",
+	"_early",
 }
 
 K.MOD_SPHERE_BLOCK = K.ITEM_PREFIX .. "sphere_custom_block"
@@ -128,6 +138,7 @@ K.BANISH_MODS = {
 K.REFLECT_MODS = {
 	modifier_item_lotus_orb_active = true,
 	modifier_item_lotus_orb_custom_reflect = true,
+	modifier_alchemist_gold_shiva_custom_reflect = true,
 	modifier_antimage_counterspell = true,
 	modifier_antimage_counterspell_custom_active = true,
 }
@@ -165,11 +176,15 @@ K.ITEMS = {
 	orchid = { cat = "cc", prio = 88, cast = "target", linken = true },
 	starforge_seal = { cat = "cc", prio = 86, cast = "point", delay = 1.5, aoe = 400, instant = true },
 	alchemist_gold_khanda = { cat = "cc", prio = 87, cast = "point", delay = 1.5, aoe = 400, bkb = true, instant = true },
+	meteor_hammer = { cat = "cc", prio = 83, cast = "point", range = 600, delay = 1.7, aoe = 400 },
 	gungir = { cat = "cc", prio = 84, cast = "point", speed = 2400, bkb = true, linken = true, instant = true },
 	rod_of_atos = { cat = "cc", prio = 82, cast = "target", speed = 1500, linken = true, instant = true },
 	celestial_spear = { cat = "cc", prio = 80, cast = "target", speed = 1800, linken = true },
 	alchemist_gold_daedalus = { cat = "cc", prio = 81, cast = "target", speed = 1800, linken = true },
 	bloodslinger = { cat = "cc", prio = 76, cast = "point", speed = 1600 },
+	muerta_mercy = { cat = "off", prio = 77, cast = "target", range = 900, speed = 2000, linken = true, magic_only = true },
+	muerta_mercy_and_grace = { cat = "off", prio = 78, cast = "target", range = 900, speed = 2000, linken = true, magic_only = true },
+	muerta_mercy_and_grace_full = { cat = "off", prio = 78, cast = "target", range = 900, speed = 2000, linken = true, magic_only = true },
 
 	nullifier = { cat = "off", prio = 85, cast = "target", speed = 1100, bkb = true, linken = true, instant = true },
 	veil_of_discord = { cat = "off", prio = 83, cast = "auto", range = 850, instant = true },
@@ -255,6 +270,9 @@ K.BREAK_COSTS = {
 	nullifier = 36,
 	celestial_spear = 38,
 	alchemist_gold_daedalus = 39,
+	muerta_mercy = 35,
+	muerta_mercy_and_grace = 37,
+	muerta_mercy_and_grace_full = 37,
 	rod_of_atos = 40,
 	orchid = 44,
 	bloodthorn = 48,
@@ -298,6 +316,7 @@ local ST = {
 	next_illu_t = 0,
 	combo_active_until = 0,
 	font = nil,
+	txt_sz = {},
 }
 
 M.ITEMS = K.ITEMS
@@ -657,8 +676,9 @@ function M.spell_defense(target, now)
 		if r > block_rem then block_rem = r end
 	end
 
-	local it_sph = NPC.GetItem(target, K.ITEM_SPHERE, true)
-	local it_mir = NPC.GetItem(target, K.ITEM_MIRROR, true)
+	local it_sph = NPC.GetItem(target, K.ITEM_SPHERE, true) or NPC.GetItem(target, K.ITEM_PREFIX .. "sphere", true)
+	local it_mir = NPC.GetItem(target, K.ITEM_MIRROR, true) or NPC.GetItem(target, K.ITEM_PREFIX .. "mirror_shield", true)
+	local has_sph_target = NPC.HasModifier(target, "modifier_" .. K.ITEM_PREFIX .. "sphere_target")
 	if block_rem <= 0 then
 		if it_sph ~= nil then
 			local el = Ability.SecondsSinceLastUse(it_sph) or -1
@@ -680,7 +700,8 @@ function M.spell_defense(target, now)
 	local pop_until = ST.linken_popped[idx]
 	local linken_ready = false
 	if block_rem <= 0 then
-		if NPC.IsLinkensProtected(target) or NPC.IsMirrorProtected(target) then
+		if (it_sph ~= nil or it_mir ~= nil or has_sph_target)
+			and (NPC.IsLinkensProtected(target) or NPC.IsMirrorProtected(target)) then
 			linken_ready = true
 		elseif it_sph ~= nil and Ability.IsReady(it_sph) then
 			linken_ready = true
@@ -887,7 +908,7 @@ function M.scan_unit_items(unit, now)
 				slot.ab = it
 				slot.key = key
 				slot.spec = spec
-				slot.range = (spec == K.VESSEL_AREA or spec == K.URN_CUSTOM) and M.cast_range(it, spec.range) or spec.range or (Ability.GetCastRange(it) or 0)
+				slot.range = (spec == K.VESSEL_AREA or spec == K.URN_CUSTOM) and M.cast_range(it, spec.range) or spec.range or M.cast_range(it, 0)
 			end
 		end
 	end
@@ -922,7 +943,7 @@ function M.try_break_linken(unit, target, ctx, hcfg, cheap_spell, fallback_spell
 			if cost ~= nil and cost < best_cost and not M.is_guarded(unit, entry.ab, ctx.now)
 				and Item.IsItemEnabled(entry.ab) and Ability.IsReady(entry.ab) then
 				local r = entry.range
-				if r <= 0 then r = Ability.GetCastRange(entry.ab) or 0 end
+				if r <= 0 then r = M.cast_range(entry.ab, 0) end
 				if dist <= r + bonus + hull + 20 then
 					best_ab = entry.ab
 					best_cost = cost
@@ -933,7 +954,7 @@ function M.try_break_linken(unit, target, ctx, hcfg, cheap_spell, fallback_spell
 	end
 
 	if cheap_spell ~= nil and M.can_cast_spells(unit) and M.ability_ready(unit, cheap_spell) then
-		local sr = (Ability.GetCastRange(cheap_spell) or 0) + bonus + hull + 20
+		local sr = M.cast_range(cheap_spell, 0) + bonus + hull + 20
 		if dist <= sr and 8 < best_cost and not M.is_guarded(unit, cheap_spell, ctx.now) then
 			best_ab = cheap_spell
 			best_cost = 8
@@ -952,7 +973,7 @@ function M.try_break_linken(unit, target, ctx, hcfg, cheap_spell, fallback_spell
 				and not M.is_guarded(unit, ab, ctx.now) and M.ability_ready(unit, ab, mana)
 				and ((Ability.GetBehavior(ab, false) or 0) & K.AB_BEH.DOTA_ABILITY_BEHAVIOR_UNIT_TARGET) ~= 0
 				and ((Ability.GetTargetTeam(ab, false) or 0) & enemy_team) ~= 0
-				and dist <= (Ability.GetCastRange(ab) or 0) + bonus + hull then
+				and dist <= M.cast_range(ab, 0) + bonus + hull then
 				local cand_cost = spec ~= nil and spec.cost or (50 + math.min(40, Ability.GetCooldownLength(ab) or 0))
 				if cand_cost < best_cost then
 					best_ab, best_cost, best_speed = ab, cand_cost, (spec and spec.speed) or 0
@@ -980,9 +1001,10 @@ local function is_extra_skip(name)
 		local p = K.EXTRA_SKIP_PREFIX[i]
 		if name:sub(1, #p) == p then return true end
 	end
+	local base = name:gsub("_custom%d*$", "")
 	for i = 1, #K.EXTRA_SKIP_SUFFIX do
 		local s = K.EXTRA_SKIP_SUFFIX[i]
-		if #name >= #s and name:sub(-#s) == s then return true end
+		if (#name >= #s and name:sub(-#s) == s) or (#base >= #s and base:sub(-#s) == s) then return true end
 	end
 	return false
 end
@@ -1070,6 +1092,7 @@ end
 
 local function should_use_eblade(unit, target, e_ab, list, n, opts, mana)
 	if opts and (opts.magic_hero or opts.use_eblade) then return true end
+	if NPC.HasModifier(unit, "modifier_muerta_pierce_the_veil_custom") then return true end
 	if M.is_ethereal(target) then return true end
 	local is_cl = opts and opts.is_clone == true
 	for i = 1, n do
@@ -1238,8 +1261,37 @@ function M.use_items(unit, target, ctx, hcfg, opts)
 						casted = orders.cast_no_target(unit, e.ab, K.PRIO_COMBO, lock, gap, false, "x6_mana")
 					end
 				end
+			elseif not skip and spec.cat == "dash" then
+				local leashed = NPC.HasState(unit, K.MOD_ST.MODIFIER_STATE_TETHERED)
+				if hcfg.use_blink and not rooted and not leashed then
+					local atk_rng = (NPC.GetAttackRange(unit) or 150) + (NPC.GetAttackRangeBonus(unit) or 0) + hull
+					if dist > atk_rng + 120 and dist <= atk_rng + 480 then
+						local dash_r = M.special(e.ab, "range", spec.range or 270)
+						local pos = M.clamp_pos(ux, uy, uz, tx, ty, uz, dash_r)
+						casted = orders.cast_position(unit, e.ab, pos, K.PRIO_COMBO, 0.12 + (ctx.ping or 0), 0.10, false, "x6_cc_falcon")
+					end
+				end
 			elseif not skip then
 				if bkb_on and not spec.bkb then skip = true end
+				if e.key == "meteor_hammer" and not skip then
+					local hard_st = NPC.GetStatesDuration(target, {
+						[K.MOD_ST.MODIFIER_STATE_STUNNED] = true,
+						[K.MOD_ST.MODIFIER_STATE_HEXED] = true,
+						[K.MOD_ST.MODIFIER_STATE_NIGHTMARED] = true,
+						[K.MOD_ST.MODIFIER_STATE_TAUNTED] = true,
+						[K.MOD_ST.MODIFIER_STATE_FEARED] = true,
+						[K.MOD_ST.MODIFIER_STATE_FROZEN] = true,
+					}, true)
+					local h_rem = math.max(
+						hard_st[K.MOD_ST.MODIFIER_STATE_STUNNED] or 0,
+						hard_st[K.MOD_ST.MODIFIER_STATE_HEXED] or 0,
+						hard_st[K.MOD_ST.MODIFIER_STATE_NIGHTMARED] or 0,
+						hard_st[K.MOD_ST.MODIFIER_STATE_TAUNTED] or 0,
+						hard_st[K.MOD_ST.MODIFIER_STATE_FEARED] or 0,
+						hard_st[K.MOD_ST.MODIFIER_STATE_FROZEN] or 0
+					)
+					if h_rem < 1.35 or M.is_banished(target) then skip = true end
+				end
 				if spec.cast == "target" and untargetable then skip = true end
 				if spec.cast == "auto" and untargetable then
 					local abeh = Ability.GetBehavior(e.ab, false) or 0
@@ -1253,7 +1305,7 @@ function M.use_items(unit, target, ctx, hcfg, opts)
 					skip = true
 				end
 				if not skip then
-					local r = e.range > 0 and e.range or (Ability.GetCastRange(e.ab) or 0)
+					local r = e.range > 0 and e.range or M.cast_range(e.ab, 0)
 					if (e.key == "starforge_seal" or e.key == "alchemist_gold_khanda") and not M.is_disabled(target) and dist > 650 then
 						skip = true
 					end
@@ -1269,7 +1321,8 @@ function M.use_items(unit, target, ctx, hcfg, opts)
 						if spec.cast == "no_target" then
 							casted = orders.cast_no_target(unit, e.ab, K.PRIO_COMBO, lock, gap, false, "x6_item")
 						elseif spec.cast == "point" then
-							casted = orders.cast_position(unit, e.ab, pred, K.PRIO_COMBO, lock, gap, false, "x6_item")
+							local cpos = r > 0 and M.clamp_pos(ux, uy, uz, pred.x, pred.y, pred.z, r + bonus) or pred
+							casted = orders.cast_position(unit, e.ab, cpos, K.PRIO_COMBO, lock, gap, false, "x6_item")
 						elseif spec.cast == "target" then
 							casted = orders.cast_target(unit, e.ab, target, K.PRIO_COMBO, lock, gap, false, "x6_item")
 						else
@@ -1463,7 +1516,11 @@ function M.draw_target(unit, target, hcfg, label, force, y_off)
 	local scr, vis = Render.WorldToScreen(Vector(tpos.x, tpos.y, tpos.z + h_off + 20))
 	if vis then
 		local txt = label or "TARGET"
-		local ts = Render.TextSize(ST.font, 11, txt)
+		local ts = ST.txt_sz[txt]
+		if ts == nil then
+			ts = Render.TextSize(ST.font, 11, txt)
+			ST.txt_sz[txt] = ts
+		end
 		local pw = ts.x + 12
 		local ph = 18
 		local x0 = math.floor(scr.x - pw * 0.5)
@@ -1488,6 +1545,7 @@ function M.reset()
 	ST.morph_unit = nil
 	ST.next_illu_t = 0
 	ST.combo_active_until = 0
+	ST.txt_sz = {}
 end
 
 return M

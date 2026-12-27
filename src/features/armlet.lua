@@ -1,4 +1,5 @@
 local cfg = use("core.cfg")
+local umbrella = use("core.umbrella")
 local log = use("core.log")
 local combat = use("heroes.combat_core")
 
@@ -64,7 +65,6 @@ local ST = {
 	next_save_t = 0,
 	last_combat_t = 0,
 	last_hurt_t = 0,
-	vanilla_en_w = nil,
 	dp_probed = false,
 	prev_hp = nil,
 	prev_on = nil,
@@ -389,7 +389,7 @@ local function collect_threats(me, ctx, hp, horizon, imm_win)
 		end
 	end
 
-	local dp = _G and _G["LIB_DAMAGE_PREDICTION"]
+	local dp = (type(_G) == "table") and _G["LIB_DAMAGE_PREDICTION"] or nil
 	local dp_type = type(dp)
 	if dp_type == "table" or dp_type == "userdata" then
 		local ok, fc = pcall(call_dp_predict, dp, me)
@@ -626,14 +626,7 @@ function M.on_update(ctx)
 	M.watching_anim = true
 	if not Item.IsItemEnabled(it) or is_blocked(me) or NPC.HasAnyModifier(me, K.NO_TOGGLE_MODS) then return end
 
-	if ST.is_vanilla then
-		if ST.vanilla_en_w == nil then
-			ST.vanilla_en_w = Menu.Find("Miscellaneous", "In Game", "Armlet Abuse", "Main", "Armlet Abuse", "Enable") or false
-		end
-		if ST.vanilla_en_w and ST.vanilla_en_w:Get() then
-			return
-		end
-	end
+	if ST.is_vanilla and umbrella.armlet then return end
 
 	local ping = ctx.ping or 0
 	local unholy_mod = NPC.GetModifier(me, K.MOD_SAB) or NPC.GetModifier(me, K.MOD_ARM)
@@ -826,7 +819,6 @@ function M.on_game_end()
 	ST.next_save_t = 0
 	ST.last_combat_t = 0
 	ST.last_hurt_t = 0
-	ST.vanilla_en_w = nil
 	ST.dp_probed = false
 	ST.prev_hp = nil
 	ST.prev_on = nil

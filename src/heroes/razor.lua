@@ -14,11 +14,12 @@ local K = {
 	R_LEG = "razor_eye_of_the_storm_custom_legendary",
 	MOD_LINK = "modifier_razor_static_link_custom",
 	MOD_LINK_TARGET = "modifier_razor_static_link_custom_target",
-	MOD_LINK_LEG = "modifier_razor_static_link_custom_legendary",
-	MOD_LINK_LEG_TARGET = "modifier_razor_static_link_custom_legendary_target",
 	MOD_EYE = "modifier_razor_eye_of_the_storm_custom",
+	MOD_EYE_BOOST = "modifier_razor_eye_of_the_storm_custom_boost",
 	MOD_EYE_STACK = "modifier_razor_eye_of_the_storm_custom_tracker",
-	MOD_SURGE = "modifier_razor_unstable_current_custom_legendary",
+	TALENT_R7 = "modifier_razor_eye_7",
+	TALENT_E7 = "modifier_razor_current_7",
+	TALENT_H4 = "modifier_razor_hero_4",
 	MOD_ROOTED = Enum.ModifierState.MODIFIER_STATE_ROOTED,
 }
 
@@ -27,10 +28,9 @@ local ST = {
 }
 
 local function keep_link(me, ctx, combo_target)
-	local legendary = NPC.HasModifier(me, K.MOD_LINK_LEG)
-	if not legendary and not NPC.HasModifier(me, K.MOD_LINK) then return false end
+	if not NPC.HasModifier(me, K.MOD_LINK) then return false end
 	if NPC.HasState(me, K.MOD_ROOTED) or combat.is_unit_busy(me) then return false end
-	local target_mod = legendary and K.MOD_LINK_LEG_TARGET or K.MOD_LINK_TARGET
+	local target_mod = K.MOD_LINK_TARGET
 	local target = combo_target
 	if target == nil then
 		for i = 1, #ctx.enemies do
@@ -47,8 +47,8 @@ local function keep_link(me, ctx, combo_target)
 	if mod == nil or Modifier.GetCaster(mod) ~= me then return false end
 	local ab = NPC.GetAbility(me, K.W)
 	if ab == nil then return false end
-	local range = Ability.GetCastRange(ab) or 0
-	local buffer = Ability.GetLevelSpecialValueFor(ab, "drain_range_buffer", -1) or 0
+	local range = combat.cast_range(ab, 550)
+	local buffer = combat.special(ab, "drain_range_buffer", 250)
 	if range <= 0 or buffer <= 0 then return false end
 	local break_dist = range + buffer + (NPC.GetCastRangeBonus(me) or 0)
 	local pred = combat.predict_pos(target, 0.30 + (ctx.ping or 0))
@@ -87,7 +87,7 @@ function M.on_update(ctx)
 	end
 	if combat.is_unit_busy(me) then return end
 
-	local ux, uy = Entity.GetAbsOriginXYZ(me)
+	local ux, uy, uz = Entity.GetAbsOriginXYZ(me)
 	local tx, ty = Entity.GetAbsOriginXYZ(target)
 	local dist = combat.dist2d(ux, uy, tx, ty)
 	local mana = NPC.GetMana(me) or 0
@@ -142,9 +142,10 @@ function M.on_update(ctx)
 			end
 		end
 
-		if combat.is_ability_enabled(hcfg, K.R) then
-			local ab_r = NPC.GetAbility(me, K.R)
-			if combat.ability_ready(me, ab_r, mana) and not combat.is_guarded(me, ab_r, ctx.now) then
+		local eye_mod = NPC.GetModifier(me, K.MOD_EYE)
+		local ab_r = NPC.GetAbility(me, K.R)
+		if eye_mod == nil then
+			if combat.is_ability_enabled(hcfg, K.R) and combat.ability_ready(me, ab_r, mana) and not combat.is_guarded(me, ab_r, ctx.now) then
 				local r_rad = combat.special(ab_r, "radius", 500)
 				if dist <= r_rad + 140 then
 					if orders.cast_no_target(me, ab_r, orders.PRIO.COMBO, 0.04, 0.04, false, "x6_rz_r") then
@@ -153,18 +154,33 @@ function M.on_update(ctx)
 					end
 				end
 			end
-		end
-
-		if combat.is_ability_enabled(hcfg, K.R_LEG) and NPC.HasModifier(me, K.MOD_EYE) then
-			local ab_rl = NPC.GetAbility(me, K.R_LEG)
-			if combat.ability_ready(me, ab_rl, mana) and not combat.is_guarded(me, ab_rl, ctx.now) then
-				local m_st = NPC.GetModifier(me, K.MOD_EYE_STACK)
-				local stacks = m_st and (Modifier.GetStackCount(m_st) or 0) or 0
+		else
+			if hcfg.use_r_leg ~= false and combat.is_ability_enabled(hcfg, K.R) and combat.has_talent(me, K.TALENT_R7)
+				and not NPC.HasModifier(me, K.MOD_EYE_BOOST) and combat.ability_ready(me, ab_r, mana)
+				and not combat.is_guarded(me, ab_r, ctx.now) then
+				local r_rad = combat.special(ab_r, "radius", 500)
+				local stacks = Modifier.GetStackCount(eye_mod) or 0
+				local rem = (Modifier.GetDieTime(eye_mod) or 0) - ctx.now
 				local tgt_hp_pct = ((Entity.GetHealth(target) or 1) / math.max(1, Entity.GetMaxHealth(target) or 1)) * 100
-				if stacks >= 3 or (stacks >= 1 and tgt_hp_pct < 45) then
-					if orders.cast_no_target(me, ab_rl, orders.PRIO.COMBO, 0.04, 0.04, false, "x6_rz_rl") then
-						combat.guard_cast(me, ab_rl, ctx.now, 0.30)
+				if dist <= r_rad + 200 and (stacks >= 5 or (stacks >= 2 and tgt_hp_pct < 50) or (stacks >= 1 and rem > 0 and rem < 2.5)) then
+					if orders.cast_no_target(me, ab_r, orders.PRIO.COMBO, 0.04, 0.04, false, "x6_rz_r_boost") then
+						combat.guard_cast(me, ab_r, ctx.now, 0.35)
 						return
+					end
+				end
+			end
+
+			if combat.is_ability_enabled(hcfg, K.R_LEG) then
+				local ab_rl = NPC.GetAbility(me, K.R_LEG)
+				if ab_rl ~= nil and combat.ability_ready(me, ab_rl, mana) and not combat.is_guarded(me, ab_rl, ctx.now) then
+					local m_st = NPC.GetModifier(me, K.MOD_EYE_STACK)
+					local stacks = m_st and (Modifier.GetStackCount(m_st) or 0) or 0
+					local tgt_hp_pct = ((Entity.GetHealth(target) or 1) / math.max(1, Entity.GetMaxHealth(target) or 1)) * 100
+					if stacks >= 3 or (stacks >= 1 and tgt_hp_pct < 45) then
+						if orders.cast_no_target(me, ab_rl, orders.PRIO.COMBO, 0.04, 0.04, false, "x6_rz_rl") then
+							combat.guard_cast(me, ab_rl, ctx.now, 0.30)
+							return
+						end
 					end
 				end
 			end
@@ -198,23 +214,20 @@ function M.on_update(ctx)
 			end
 		end
 
-		if combat.is_ability_enabled(hcfg, K.E) and not NPC.HasState(me, K.MOD_ROOTED) then
-			local ab_e = NPC.GetAbility(me, K.E)
-			if combat.ability_ready(me, ab_e, mana) and not combat.is_guarded(me, ab_e, ctx.now) then
-				local ch_mod = NPC.GetModifier(me, K.MOD_SURGE)
-				local face_t = NPC.GetTimeToFace(me, target) or 0
-				if ch_mod == nil then
-					if dist >= 260 and dist <= 750 and face_t < 0.14 then
-						if orders.cast_no_target(me, ab_e, orders.PRIO.COMBO, 0.06, 0.10, false, "x6_rz_e1") then
-							combat.guard_cast(me, ab_e, ctx.now, 0.25)
-							return
-						end
-					end
-				else
-					local elapsed = ctx.now - (Modifier.GetCreationTime(ch_mod) or ctx.now)
-					if elapsed >= 0.45 and face_t < 0.16 then
-						if orders.cast_no_target(me, ab_e, orders.PRIO.COMBO, 0.08, 0.10, false, "x6_rz_e2") then
-							combat.guard_cast(me, ab_e, ctx.now, 0.25)
+		if combat.is_ability_enabled(hcfg, K.E) then
+			local has_h4 = combat.has_talent(me, K.TALENT_H4)
+			if has_h4 or not NPC.HasState(me, K.MOD_ROOTED) then
+				local ab_e = NPC.GetAbility(me, K.E)
+				if combat.ability_ready(me, ab_e, mana) and not combat.is_guarded(me, ab_e, ctx.now) then
+					local has_e7 = combat.has_talent(me, K.TALENT_E7)
+					local dash_r = has_e7 and 1400 or (combat.special(ab_e, "dash_range", 350) + (has_h4 and 100 or 0))
+					local dash_spd = has_e7 and 3500 or combat.special(ab_e, "dash_speed", 2000)
+					if dist >= 240 and dist <= dash_r + 250 then
+						local lead = math.min(0.45, dist / math.max(500, dash_spd) + (ctx.ping or 0))
+						local pred = combat.predict_pos(target, lead)
+						local pos = combat.clamp_pos(ux, uy, uz, pred.x, pred.y, pred.z, dash_r)
+						if orders.cast_position(me, ab_e, pos, orders.PRIO.COMBO, 0.06, 0.10, false, "x6_rz_e") then
+							combat.guard_cast(me, ab_e, ctx.now, 0.30)
 							return
 						end
 					end

@@ -131,7 +131,7 @@ function M.on_update(ctx)
 					local is_unit = (beh & K.AB_BEH.DOTA_ABILITY_BEHAVIOR_UNIT_TARGET) ~= 0
 					local is_point = (beh & K.AB_BEH.DOTA_ABILITY_BEHAVIOR_POINT) ~= 0
 					local is_no_tgt = (beh & K.AB_BEH.DOTA_ABILITY_BEHAVIOR_NO_TARGET) ~= 0
-					local cr = Ability.GetCastRange(ab) or 0
+					local cr = combat.cast_range(ab, 0)
 					local eff_r = is_no_tgt and (cr > 0 and cr or 450) or (cr + bonus + hull)
 
 					if dist <= eff_r then

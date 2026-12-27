@@ -9,6 +9,9 @@ local K = {
 	W = "templar_assassin_meld_custom",
 	R = "templar_assassin_psionic_trap_custom",
 	TRAP = "templar_assassin_trap_custom",
+	SELF_TRAP = "templar_assassin_self_trap_custom",
+	TRAP_UNIT = "npc_dota_templar_assassin_psionic_trap",
+	MOD_TRAP = "modifier_templar_assassin_psionic_trap_custom_trap",
 }
 
 local ST = {
@@ -16,6 +19,31 @@ local ST = {
 	trap_pos = nil,
 	trap_t = 0,
 }
+
+local function find_trap_near(ctx, tx, ty, max_r)
+	local raw = NPCs.InRadius(Vector(tx, ty, 0), max_r, ctx.me_team, Enum.TeamType.TEAM_FRIEND, true, true)
+	if raw == nil then return false, nil end
+	local any_trap = false
+	local best_trap = nil
+	local best_age = -1
+	local now = ctx.now
+	for i = 1, #raw do
+		local u = raw[i]
+		if u ~= nil and Entity.IsAlive(u) and NPC.GetUnitName(u) == K.TRAP_UNIT then
+			any_trap = true
+			local mod = NPC.GetModifier(u, K.MOD_TRAP)
+			local ct = mod ~= nil and Modifier.GetCreationTime(mod) or nil
+			local age = (ct ~= nil and ct > 0) and (now - ct) or 1.0
+			local ux, uy = Entity.GetAbsOriginXYZ(u)
+			local d = combat.dist2d(tx, ty, ux, uy)
+			if (age >= 0.55 or (age >= 0.25 and d >= 280)) and age > best_age then
+				best_age = age
+				best_trap = u
+			end
+		end
+	end
+	return any_trap, best_trap
+end
 
 function M.on_update(ctx)
 	if not ctx.in_game or not ctx.me_alive or ctx.me == nil then
@@ -82,11 +110,16 @@ function M.on_update(ctx)
 			end
 		end
 
-		if ST.trap_pos ~= nil then
-			local age = now - ST.trap_t
-			if age > 8.0 then
-				ST.trap_pos = nil
-			elseif age >= 0.55 and combat.dist2d(tx, ty, ST.trap_pos.x, ST.trap_pos.y) <= 380 then
+		local has_trap, ready_trap = find_trap_near(ctx, tx, ty, 385)
+		if ready_trap ~= nil and not bkb_on then
+			local ab_self = NPC.GetAbility(ready_trap, K.SELF_TRAP)
+			if ab_self ~= nil and Ability.IsReady(ab_self) and not combat.is_guarded(ready_trap, ab_self, now) and ctx.me_player ~= nil then
+				if orders.prepare(ctx.me_player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET, nil, nil, ab_self, ready_trap, orders.PRIO.COMBO, 0.05, 0.10, false, "x6_ta_self_tr") then
+					combat.guard_cast(ready_trap, ab_self, now, 0.40)
+					ST.trap_pos = nil
+					return
+				end
+			else
 				local ab_tr = NPC.GetAbility(me, K.TRAP)
 				if ab_tr ~= nil and combat.ability_ready(me, ab_tr, mana) and not combat.is_guarded(me, ab_tr, now) then
 					if orders.cast_no_target(me, ab_tr, orders.PRIO.COMBO, 0.04, 0.08, false, "x6_ta_tr") then
@@ -102,7 +135,8 @@ function M.on_update(ctx)
 		if combat.is_ability_enabled(hcfg, K.R) and not bkb_on
 			and combat.ability_ready(me, ab_r, mana) and not combat.is_guarded(me, ab_r, now) then
 			local r_rng = combat.cast_range(ab_r, 1800) + bonus
-			if dist <= r_rng and (ST.trap_pos == nil or combat.dist2d(tx, ty, ST.trap_pos.x, ST.trap_pos.y) > 360) then
+			local recent_same = ST.trap_pos ~= nil and (now - ST.trap_t) < 1.2 and combat.dist2d(tx, ty, ST.trap_pos.x, ST.trap_pos.y) <= 360
+			if dist <= r_rng and not has_trap and not recent_same then
 				local pred = combat.predict_pos(target, combat.is_disabled(target) and 0.04 or 0.35)
 				local pos = combat.clamp_pos(ux, uy, uz, pred.x, pred.y, pred.z, r_rng)
 				if orders.cast_position(me, ab_r, pos, orders.PRIO.COMBO, 0.34 + ping, 0.10, false, "x6_ta_r") then

@@ -32,12 +32,15 @@ local K = {
 		modifier_oracle_false_promise_timer = true,
 		modifier_troll_warlord_battle_trance_custom = true,
 		modifier_troll_warlord_battle_trance = true,
+		[ITEM_PFX .. "aeon_disk_custom_proc"] = true,
+		["modifier_" .. ITEM_PFX .. "aeon_disk_buff"] = true,
 	},
 	BIG_HEAL_MODS = {
 		["modifier_" .. ITEM_PFX .. "satanic_unholy"] = true,
-		["modifier_" .. ITEM_PFX .. "satanic_custom_unholy"] = true,
-		["modifier_" .. ITEM_PFX .. "alchemist_gold_satanic"] = true,
+		["modifier_" .. ITEM_PFX .. "satanic_custom_active"] = true,
+		["modifier_" .. ITEM_PFX .. "alchemist_gold_satanic_active"] = true,
 		["modifier_" .. ITEM_PFX .. "bloodstone_active"] = true,
+		["modifier_" .. ITEM_PFX .. "bloodstone_custom_buff"] = true,
 		modifier_alchemist_chemical_rage_custom = true,
 	},
 }
@@ -63,6 +66,8 @@ local ST = {
 	font = nil,
 	last_hero_name = nil,
 	handler = nil,
+	txt_sz = {},
+	txt_sz_n = 0,
 }
 
 local function ensure_font()
@@ -75,7 +80,23 @@ end
 local function draw_badge(x, y, txt, bg, bd, tx, font_sz)
 	local sz = font_sz or 10
 	local font = ensure_font()
-	local ts = Render.TextSize(font, sz, txt)
+	local bucket = ST.txt_sz[sz]
+	if bucket == nil then
+		bucket = {}
+		ST.txt_sz[sz] = bucket
+	end
+	local ts = bucket[txt]
+	if ts == nil then
+		if ST.txt_sz_n >= 128 then
+			ST.txt_sz = {}
+			ST.txt_sz_n = 0
+			bucket = {}
+			ST.txt_sz[sz] = bucket
+		end
+		ts = Render.TextSize(font, sz, txt)
+		bucket[txt] = ts
+		ST.txt_sz_n = ST.txt_sz_n + 1
+	end
 	local pw = ts.x + 10
 	local ph = ts.y + 4
 	local x0 = math.floor(x - pw * 0.5)
@@ -531,6 +552,8 @@ end
 function M.on_game_end()
 	ST.last_hero_name = nil
 	ST.handler = nil
+	ST.txt_sz = {}
+	ST.txt_sz_n = 0
 end
 
 return M

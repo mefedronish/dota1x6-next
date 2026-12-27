@@ -21,6 +21,8 @@ local M = {
 
 local last_me = nil
 local next_ping_at = 0
+local MOD_LS_INFEST = "modifier_life_stealer_infest_custom"
+local MOD_LS_LEG_CREEP = "modifier_life_stealer_infest_custom_legendary_creep"
 
 local function clear_tail(arr, used)
 	for i = used + 1, #arr do
@@ -126,6 +128,19 @@ function M.update()
 				else
 					ec = ec + 1
 					M.enemies[ec] = h
+					if NPC.GetUnitName(h) == "npc_dota_hero_life_stealer" and NPC.HasModifier(h, MOD_LS_INFEST) then
+						local nearby = NPCs.InRadius(Entity.GetAbsOrigin(h), 320, Entity.GetTeamNum(h), Enum.TeamType.TEAM_FRIEND, true, true)
+						if nearby ~= nil then
+							for j = 1, #nearby do
+								local u = nearby[j]
+								if u ~= nil and Entity.IsAlive(u) and not Entity.IsDormant(u) and NPC.HasModifier(u, MOD_LS_LEG_CREEP) then
+									ec = ec + 1
+									M.enemies[ec] = u
+									break
+								end
+							end
+						end
+					end
 				end
 			end
 		elseif h ~= nil and Entity.IsAlive(h) and not Entity.IsDormant(h)

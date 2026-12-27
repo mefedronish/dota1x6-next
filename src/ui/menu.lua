@@ -218,6 +218,7 @@ local function build_hero(v, page, spec)
 	local deps = {}
 	local item_deps = {}
 	local clone_deps = {}
+	local stance_deps = {}
 	local function sync()
 		local on = v.core.enabled and tbl.enabled
 		for i = 1, #deps do deps[i]:Disabled(not on) end
@@ -226,6 +227,10 @@ local function build_hero(v, page, spec)
 		if #clone_deps > 0 then
 			local cl_on = on and tbl.use_clone
 			for i = 1, #clone_deps do clone_deps[i]:Disabled(not cl_on) end
+		end
+		if #stance_deps > 0 then
+			local st_on = on and tbl.auto_switch
+			for i = 1, #stance_deps do stance_deps[i]:Disabled(not st_on) end
 		end
 	end
 
@@ -302,6 +307,11 @@ local function build_hero(v, page, spec)
 				end))
 				hud_toggles.register_hero_switch(spec.id, leg.ab, w_sw)
 				deps[#deps + 1] = w_sw
+			end
+		end
+		if h_ab.extra_managed then
+			for i = 1, #h_ab.extra_managed do
+				managed[h_ab.extra_managed[i]] = true
 			end
 		end
 		if spec.unit ~= nil then
@@ -461,6 +471,7 @@ local function build_hero(v, page, spec)
 	elseif spec.id == "nevermore" then
 		deps[#deps + 1] = add_w(h_switch(get_opts(), tbl, pfx, "raze_turn", "x6_sf_raze_turn", "\u{f05b}", "x6_sf_raze_turn_tip"))
 		deps[#deps + 1] = add_w(h_switch(get_opts(), tbl, pfx, "requiem_banish", "x6_sf_req_banish", "\u{f017}", "x6_sf_req_banish_tip"))
+		deps[#deps + 1] = add_w(h_switch(get_opts(), tbl, pfx, "eul_requiem", "x6_sf_eul_req", "\u{f72e}", "x6_sf_eul_req_tip"))
 		deps[#deps + 1] = add_w(h_switch(get_opts(), tbl, pfx, "requiem_on_cc", "x6_sf_req_cc", "\u{f0c1}"))
 	elseif spec.id == "morphling" then
 		deps[#deps + 1] = add_w(h_switch(get_opts(), tbl, pfx, "auto_shift_str", "x6_mp_auto_str", "\u{f132}", "x6_mp_auto_str_tip"))
@@ -513,8 +524,28 @@ local function build_hero(v, page, spec)
 		deps[#deps + 1] = add_w(h_slider(get_opts(), tbl, pfx, "ult_hp", "x6_ab_ult_hp", 10, 60, "%d%%", "\u{f132}"))
 		deps[#deps + 1] = add_w(h_slider(get_opts(), tbl, pfx, "coil_min_hp", "x6_ab_coil_hp", 10, 60, "%d%%", "\u{f004}"))
 	elseif spec.id == "jakiro" then
-		deps[#deps + 1] = add_w(h_switch(get_opts(), tbl, pfx, "auto_liquid", "x6_jk_auto_liq", "\u{f06d}"))
-		deps[#deps + 1] = add_w(h_switch(get_opts(), tbl, pfx, "ult_only_cc", "x6_jk_ult_cc", "\u{f0c1}"))
+		local og = get_opts()
+		deps[#deps + 1] = add_w(h_switch(og, tbl, pfx, "auto_liquid", "x6_jk_auto_liq", "\u{f06d}"))
+		deps[#deps + 1] = add_w(h_switch(og, tbl, pfx, "ult_only_cc", "x6_jk_ult_cc", "\u{f0c1}"))
+		local w_sw = add_w(h_switch(og, tbl, pfx, "auto_switch", "x6_jk_auto_switch", "\u{f074}", "x6_jk_auto_switch_tip", function(val)
+			hud_toggles.sync_hero_switch("jakiro", "jakiro_innate_custom", val)
+			sync()
+		end))
+		hud_toggles.register_hero_switch("jakiro", "jakiro_innate_custom", w_sw)
+		deps[#deps + 1] = w_sw
+		local jk_st = { "x6_jk_st_cur", "x6_jk_st_fire", "x6_jk_st_ice", "x6_jk_st_alt" }
+		local w_qs = add_w(cfg.combo(og, tbl, "q_stance", pfx .. "q_stance", jk_st, tbl.q_stance, "\u{f06d}"))
+		loc.label(w_qs, "x6_jk_q_stance")
+		stance_deps[#stance_deps + 1] = w_qs
+		local w_ws = add_w(cfg.combo(og, tbl, "w_stance", pfx .. "w_stance", jk_st, tbl.w_stance, "\u{f2dc}"))
+		loc.label(w_ws, "x6_jk_w_stance")
+		stance_deps[#stance_deps + 1] = w_ws
+		local w_es = add_w(cfg.combo(og, tbl, "e_stance", pfx .. "e_stance", jk_st, tbl.e_stance, "\u{f0e7}"))
+		loc.label(w_es, "x6_jk_e_stance")
+		stance_deps[#stance_deps + 1] = w_es
+		local w_rs = add_w(cfg.combo(og, tbl, "r_stance", pfx .. "r_stance", jk_st, tbl.r_stance, "\u{f06d}"))
+		loc.label(w_rs, "x6_jk_r_stance")
+		stance_deps[#stance_deps + 1] = w_rs
 	elseif spec.id == "centaur" then
 		deps[#deps + 1] = add_w(h_slider(get_opts(), tbl, pfx, "edge_min_hp", "x6_ct_edge_hp", 10, 60, "%d%%", "\u{f004}"))
 	elseif spec.id == "bane" then
@@ -533,8 +564,35 @@ local function build_hero(v, page, spec)
 		deps[#deps + 1] = add_w(h_slider(get_opts(), tbl, pfx, "voodoo_min_mana", "x6_wd_voodoo_mana", 5, 50, "%d%%", "\u{f043}"))
 		deps[#deps + 1] = add_w(h_slider(get_opts(), tbl, pfx, "shard_hp", "x6_wd_shard_hp", 20, 90, "%d%%", "\u{f132}"))
 	elseif spec.id == "terrorblade" then
-		deps[#deps + 1] = add_w(h_switch(get_opts(), tbl, pfx, "auto_sunder_save", "x6_tb_auto_save", "\u{f132}"))
-		deps[#deps + 1] = add_w(h_slider(get_opts(), tbl, pfx, "sunder_hp", "x6_tb_sunder_hp", 10, 55, "%d%%", "\u{f004}"))
+		local og = get_opts()
+		deps[#deps + 1] = add_w(h_switch(og, tbl, pfx, "auto_sunder_save", "x6_tb_auto_save", "\u{f132}"))
+		deps[#deps + 1] = add_w(h_slider(og, tbl, pfx, "sunder_hp", "x6_tb_sunder_hp", 10, 55, "%d%%", "\u{f004}"))
+		deps[#deps + 1] = add_w(h_switch(og, tbl, pfx, "micro_illusions", "x6_tb_micro", "\u{f0c0}"))
+		local w_if = add_w(h_switch(og, tbl, pfx, "illusion_farm", "x6_tb_illu_farm", "\u{f1bb}", "x6_tb_illu_farm_tip"))
+		deps[#deps + 1] = w_if
+		local g_if = w_if:Gear(pfx .. "illu_farm_gear", "\u{f013}")
+		loc.label(g_if, "x6_tb_illu_farm_gear")
+		local w_ifm = cfg.combo(g_if, tbl, "illusion_farm_mode", pfx .. "illu_farm_mode", { "x6_farm_mode_pack", "x6_farm_mode_split" }, 1, "\u{f074}")
+		loc.label(w_ifm, "x6_farm_mode")
+		deps[#deps + 1] = w_ifm
+		deps[#deps + 1] = h_slider(g_if, tbl, pfx, "illusion_farm_range", "x6_farm_range", 1200, 6000, "%d", "\u{f1ce}")
+		local w_ift = cfg.multi_select(g_if, tbl, "illusion_farm_tiers", pfx .. "illu_farm_tiers", CAMP_TIER_ITEMS, true, "x6_farm_tiers_tip")
+		loc.label(w_ift, "x6_farm_tiers")
+		deps[#deps + 1] = w_ift
+	elseif spec.id == "broodmother" then
+		local og = get_opts()
+		deps[#deps + 1] = add_w(h_switch(og, tbl, pfx, "micro_spiders", "x6_bm_micro", "\u{f0c0}"))
+		local w_sf = add_w(h_switch(og, tbl, pfx, "spider_farm", "x6_bm_sp_farm", "\u{f1bb}", "x6_bm_sp_farm_tip"))
+		deps[#deps + 1] = w_sf
+		local g_sf = w_sf:Gear(pfx .. "sp_farm_gear", "\u{f013}")
+		loc.label(g_sf, "x6_bm_sp_farm_gear")
+		local w_sfm = cfg.combo(g_sf, tbl, "spider_farm_mode", pfx .. "sp_farm_mode", { "x6_farm_mode_pack", "x6_farm_mode_split" }, 0, "\u{f074}")
+		loc.label(w_sfm, "x6_farm_mode")
+		deps[#deps + 1] = w_sfm
+		deps[#deps + 1] = h_slider(g_sf, tbl, pfx, "spider_farm_range", "x6_farm_range", 1200, 6000, "%d", "\u{f1ce}")
+		local w_sft = cfg.multi_select(g_sf, tbl, "spider_farm_tiers", pfx .. "sp_farm_tiers", CAMP_TIER_ITEMS, true, "x6_farm_tiers_tip")
+		loc.label(w_sft, "x6_farm_tiers")
+		deps[#deps + 1] = w_sft
 	elseif spec.id == "snapfire" then
 		deps[#deps + 1] = add_w(h_switch(get_opts(), tbl, pfx, "ult_only_cc", "x6_snf_ult_cc", "\u{f0c1}"))
 	elseif spec.id == "sand_king" then

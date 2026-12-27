@@ -7,6 +7,8 @@ local orders = use("core.orders")
 local store = use("core.store")
 local ddb = use("features.dodger_db")
 local purple_db = use("features.purple_db")
+local farm_core = use("core.farm_core")
+local combat = use("heroes.combat_core")
 
 local M = {
 	DRAFT_ITEMS = {},
@@ -44,6 +46,7 @@ local K = {
 	END_CHOISE_MOD = "modifier_end_choise",
 	SHOVEL_ITEM = ITEM_PFX .. "muerta_shovel_custom",
 	MUERTA_BOUNTY_MOD = "modifier_muerta_innate_custom_dig_bounty",
+	COUR_BURST = "courier_burst",
 	INVIS_ITEMS = {
 		[ITEM_PFX .. "invis_sword_custom"] = true,
 		[ITEM_PFX .. "silver_edge_custom"] = true,
@@ -131,14 +134,41 @@ local K = {
 		npc_dota_hero_hoodwink = true,
 		npc_dota_hero_furion = true,
 		npc_dota_hero_sniper = true,
+		npc_dota_hero_sand_king = true,
 	},
 	INVIS_MODS = {
 		modifier_invoker_ghost_walk_custom = true,
 		modifier_nyx_assassin_vendetta_custom = true,
 		modifier_templar_assassin_meld_custom = true,
+		modifier_templar_assassin_meld_custom_buff = true,
 		modifier_hoodwink_bushwhack_custom_legendary_invis = true,
+		modifier_sniper_headshot_custom_invis = true,
+		modifier_furion_innate_custom_tree = true,
+		modifier_sandking_sand_storm_custom_fade = true,
+		[ITEM_PFX .. "invis_sword_custom_surge"] = true,
+		[ITEM_PFX .. "silver_edge_custom_surge"] = true,
+		["modifier_" .. ITEM_PFX .. "glimmer_cape_custom_active"] = true,
 		modifier_invisible = true,
 		modifier_rune_invis = true,
+	},
+	SELF_FADE_MODS = {
+		["modifier_" .. ITEM_PFX .. "invisibility_edge_windwalk"] = true,
+		["modifier_" .. ITEM_PFX .. "silver_edge_windwalk"] = true,
+		["modifier_" .. ITEM_PFX .. "glimmer_cape_fade"] = true,
+		["modifier_" .. ITEM_PFX .. "glimmer_cape_custom_active"] = true,
+		["modifier_" .. ITEM_PFX .. "shadow_amulet_fade"] = true,
+		[ITEM_PFX .. "invis_sword_custom_surge"] = true,
+		[ITEM_PFX .. "silver_edge_custom_surge"] = true,
+		[ITEM_PFX .. "silver_edge_custom_blur"] = true,
+		modifier_invoker_ghost_walk_custom = true,
+		modifier_slark_shadow_dance_custom = true,
+		modifier_sniper_headshot_custom_invis = true,
+		modifier_hoodwink_bushwhack_custom_legendary_invis = true,
+		modifier_sandking_sand_storm_custom_fade = true,
+		modifier_furion_innate_custom_tree = true,
+		modifier_nyx_assassin_vendetta_custom = true,
+		modifier_phantom_assassin_phantom_blur = true,
+		modifier_templar_assassin_meld_custom_buff = true,
 	},
 	TP_MODS = {
 		modifier_teleporting = true,
@@ -219,6 +249,8 @@ local ST = {
 	orb_eligible = {},
 	courier = nil,
 	next_courier_npc_scan = 0,
+	next_burst_check = 0,
+	native_pickup_until = 0,
 	midas_cache = {},
 	seen = {},
 	seen_ver = 0,
@@ -321,7 +353,7 @@ end
 function F.try_midas_for(unit, ctx)
 	local u = cfg.v.utility
 	if unit == nil or not Entity.IsAlive(unit) or ctx.me_player == nil then return end
-	if u.midas_keep_invis and NPC.HasState(unit, Enum.ModifierState.MODIFIER_STATE_INVISIBLE) then return end
+	if u.midas_keep_invis and (NPC.HasState(unit, Enum.ModifierState.MODIFIER_STATE_INVISIBLE) or NPC.HasAnyModifier(unit, K.SELF_FADE_MODS)) then return end
 	if NPC.IsChannellingAbility(unit) or NPC.HasState(unit, Enum.ModifierState.MODIFIER_STATE_MUTED) or F.unit_disabled_basic(unit) then return end
 
 	local uid = Entity.GetIndex(unit)
@@ -353,8 +385,7 @@ function F.try_midas_for(unit, ctx)
 	if midas == nil then return end
 	if not Item.IsItemEnabled(midas) or not Ability.IsReady(midas) or not Ability.IsCastable(midas, NPC.GetMana(unit)) then return end
 
-	local base_rng = Ability.GetCastRange(midas) or 600
-	if base_rng <= 0 then base_rng = 600 end
+	local base_rng = combat.cast_range(midas, 600)
 	local range = base_rng + (NPC.GetCastRangeBonus(unit) or 0)
 	local ux, uy, uz = Entity.GetAbsOriginXYZ(unit)
 	local units = NPCs.InRadius(Vector(ux, uy, uz), range, ctx.me_team, Enum.TeamType.TEAM_ENEMY, true, true)
@@ -445,12 +476,7 @@ function F.enemy_is_invis(e)
 	if NPC.HasState(e, Enum.ModifierState.MODIFIER_STATE_INVISIBLE) then
 		return true
 	end
-	for mod_name in pairs(K.INVIS_MODS) do
-		if NPC.HasModifier(e, mod_name) then
-			return true
-		end
-	end
-	return false
+	return NPC.HasAnyModifier(e, K.INVIS_MODS)
 end
 
 function F.tick_dust(ctx)
@@ -461,7 +487,7 @@ function F.tick_dust(ctx)
 
 	local me = ctx.me
 	if me == nil then return end
-	if u.dust_keep_invis and NPC.HasState(me, Enum.ModifierState.MODIFIER_STATE_INVISIBLE) then return end
+	if u.dust_keep_invis and (NPC.HasState(me, Enum.ModifierState.MODIFIER_STATE_INVISIBLE) or NPC.HasAnyModifier(me, K.SELF_FADE_MODS)) then return end
 	if F.unit_disabled_basic(me) then return end
 
 	local dust, rad = F.find_dust(me)
@@ -589,7 +615,8 @@ end
 
 function F.find_local_courier(ctx, my_pid)
 	local cached = ST.courier
-	if cached ~= nil and Entity.IsEntity(cached) and Entity.IsAlive(cached) then
+	if cached ~= nil and Entity.IsEntity(cached) and Entity.IsAlive(cached)
+		and not Entity.IsDormant(cached) and Entity.GetTeamNum(cached) == ctx.me_team then
 		return cached
 	end
 	local c = Couriers.GetLocal()
@@ -738,6 +765,7 @@ function F.tick_orbs(ctx)
 
 	local st = Courier.GetCourierState(cour)
 	local cargo = F.courier_orb(cour)
+	local just_delivered = false
 	if cargo ~= ST.cargo then
 		if cargo ~= nil then
 			ST.cargo_since = ctx.now
@@ -749,6 +777,7 @@ function F.tick_orbs(ctx)
 				state = st,
 				hero_has_orb = NPC.GetItem(me, ST.cargo, true) ~= nil,
 			})
+			just_delivered = ST.picked_by_script
 			ST.picked_by_script = false
 		end
 		ST.cargo = cargo
@@ -765,7 +794,7 @@ function F.tick_orbs(ctx)
 		return
 	end
 	if ST.native_pickup then
-		if st == Enum.CourierState.COURIER_STATE_MOVING then
+		if st == Enum.CourierState.COURIER_STATE_MOVING and ctx.now < ST.native_pickup_until then
 			ST.cour_pause = ctx.now + 1.0
 			return
 		end
@@ -775,10 +804,20 @@ function F.tick_orbs(ctx)
 		ST.cour_target_idx = 0
 	end
 
+	if just_delivered and #eligible == 0 then
+		local ret = NPC.GetAbility(cour, "courier_return_to_base")
+		if ret ~= nil and Ability.IsReady(ret) then
+			orders.cast_no_target(cour, ret, orders.PRIO.UTILITY, 0.25, 0.20, false, "x6_orb_ret")
+			log.info("courier return to base", { state = st })
+		end
+		return
+	end
+
 	local has_free = F.courier_has_free_slot(cour)
 	local can_pick_more = #eligible > 0 and has_free and not NPC.HasModifier(me, K.END_CHOISE_MOD)
 	if cargo ~= nil and u.orbs_deliver and ctx.me_alive
-		and (not can_pick_more or ST.delivery_attempts > 0 or (ctx.now - ST.cargo_since) >= 6.0) then
+		and (not can_pick_more or (ST.delivery_attempts > 0 and ST.delivery_attempts < 2) or (ctx.now - ST.cargo_since) >= 6.0)
+		and not (ST.delivery_attempts >= 2 and can_pick_more) then
 		if ctx.now < ST.next_deliver_cast then return end
 		if st == Enum.CourierState.COURIER_STATE_IDLE
 			or st == Enum.CourierState.COURIER_STATE_AT_BASE
@@ -789,7 +828,7 @@ function F.tick_orbs(ctx)
 			local sent = ready and orders.cast_no_target(cour, transfer, orders.PRIO.UTILITY, 0.25, 0.20, false, "x6_orb_deliver") or false
 			if sent then
 				ST.delivery_attempts = ST.delivery_attempts + 1
-				ST.next_deliver_cast = ctx.now + math.min(16, 2 ^ math.min(4, ST.delivery_attempts))
+				ST.next_deliver_cast = ctx.now + math.min(4.0, 1.5 * ST.delivery_attempts)
 			else
 				ST.next_deliver_cast = ctx.now + 0.5
 			end
@@ -1482,14 +1521,61 @@ local function find_gadget_tower(units, me, start_t)
 	return nil, nil
 end
 
+function F.tick_courier_burst(ctx)
+	if not cfg.v.utility.courier_burst or ctx.me_player == nil or ctx.now < ST.next_burst_check then return end
+	ST.next_burst_check = ctx.now + 0.25
+	local my_pid = ctx.me_pid
+	if my_pid == nil or my_pid < 0 then
+		my_pid = Player.GetPlayerID(ctx.me_player)
+	end
+	local cour = F.find_local_courier(ctx, my_pid)
+	if cour == nil or not NPC.IsRunning(cour) then return end
+	local ab_burst = NPC.GetAbility(cour, K.COUR_BURST)
+	if ab_burst == nil or Ability.GetLevel(ab_burst) <= 0 or not Ability.IsReady(ab_burst) then return end
+	local want_burst = (ST.cour_target_idx ~= 0 or ST.cargo ~= nil or ST.native_pickup)
+	if not want_burst and ctx.me ~= nil then
+		local cx, cy = Entity.GetAbsOriginXYZ(cour)
+		local has_item = false
+		for slot = 0, 8 do
+			if NPC.GetItemByIndex(cour, slot) ~= nil then
+				has_item = true
+				break
+			end
+		end
+		if has_item and F.dist2d(cx, cy, ctx.me_x, ctx.me_y) > 750 then
+			want_burst = true
+		elseif ctx.enemies ~= nil then
+			for i = 1, #ctx.enemies do
+				local e = ctx.enemies[i]
+				if e ~= nil and Entity.IsAlive(e) and not Entity.IsDormant(e) then
+					local ex, ey = Entity.GetAbsOriginXYZ(e)
+					if F.dist2d(cx, cy, ex, ey) <= 950 then
+						want_burst = true
+						break
+					end
+				end
+			end
+		end
+	end
+	if want_burst then
+		orders.prepare(ctx.me_player, Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_NO_TARGET, nil, nil, ab_burst, cour, orders.PRIO.UTILITY, 0.10, 0.40, false, "x6_cour_burst")
+	end
+end
+
 function M.on_order(data)
-	if data == nil or data.npc == nil or not cfg.v.utility.enabled then return true end
+	if data == nil or data.npc == nil then return true end
 	local is_manual = (data.identifier == nil or data.identifier == "")
+	if is_manual and ctx_mod.me ~= nil and data.npc ~= ctx_mod.me and NPC.IsIllusion(data.npc)
+		and Entity.IsSameTeam(data.npc, ctx_mod.me) then
+		farm_core.pause_unit(data.npc, ctx_mod.now + 2.5)
+	end
+	if not cfg.v.utility.enabled then return true end
 	if is_manual and data.npc ~= ctx_mod.me and cfg.v.utility.orbs
 		and (data.npc == ST.courier or data.npc == Couriers.GetLocal()) then
 		local ab_name = data.ability ~= nil and Ability.GetName(data.ability) or nil
 		if ab_name ~= "courier_burst" then
 			ST.native_pickup = (ab_name == "courier_shield")
+			ST.native_pickup_until = ST.native_pickup and (ctx_mod.now + 4.0) or 0
 			ST.cour_pause = ctx_mod.now + 4.0
 			ST.cour_target_idx = 0
 			ST.picked_by_script = false
@@ -1611,9 +1697,11 @@ function M.on_update(ctx)
 	F.tick_midas(ctx)
 	F.tick_dust(ctx)
 	F.tick_orbs(ctx)
+	F.tick_courier_burst(ctx)
 	F.tick_treasure(ctx)
 	F.tick_sniper(ctx)
 	F.tick_gray_prio(ctx)
+	farm_core.tick_illusions(ctx)
 end
 
 function M.on_update_ex(now)
@@ -1740,6 +1828,8 @@ function M.on_game_end()
 	ST.orb_eligible = {}
 	ST.courier = nil
 	ST.next_courier_npc_scan = 0
+	ST.next_burst_check = 0
+	ST.native_pickup_until = 0
 	ST.midas_cache = {}
 	ST.cour_target_idx = 0
 	ST.cour_order_at = 0

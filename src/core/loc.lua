@@ -54,12 +54,17 @@ function M.add(en_map, ru_map)
 	end
 end
 
-function M.label(widget, key)
-	if widget == nil or key == nil then return end
-	labels[#labels + 1] = { w = widget, k = key }
-	if type(widget.ForceLocalization) == "function" then
-		widget:ForceLocalization(M.t(key))
+local function apply_label(e)
+	if type(e.w.ForceLocalization) == "function" then
+		e.w:ForceLocalization(type(e.text) == "function" and e.text() or M.t(e.k))
 	end
+end
+
+function M.label(widget, key, text)
+	if widget == nil or key == nil then return end
+	local entry = { w = widget, k = key, text = text }
+	labels[#labels + 1] = entry
+	apply_label(entry)
 end
 
 function M.tip(widget, key)
@@ -106,10 +111,7 @@ end
 function M.refresh(lang_idx)
 	current_lang = detect_lang(lang_idx)
 	for i = 1, #labels do
-		local e = labels[i]
-		if type(e.w.ForceLocalization) == "function" then
-			e.w:ForceLocalization(M.t(e.k))
-		end
+		apply_label(labels[i])
 	end
 	for i = 1, #tips do
 		local e = tips[i]

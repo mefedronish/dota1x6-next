@@ -123,8 +123,8 @@ local function try_reunion(clone, me, target, ctx, hcfg)
 	if not combat.ability_ready(clone, ab) or combat.is_guarded(clone, ab, ctx.now) then return false end
 	if combat.unit_dist(clone, target) <= combat.unit_dist(me, target) + 350
 		or can_reach(clone, target, ctx, hcfg, true) or not can_reach(me, target, ctx, hcfg, false) then return false end
-	local channel = Ability.GetLevelSpecialValueFor(ab, "channel_time", -1) or 0
-	local wait = (channel > 0 and channel or 1.5) + (ctx.ping or 0) + 0.1
+	local channel = combat.special(ab, "channel_time", 1.5)
+	local wait = channel + (ctx.ping or 0) + 0.1
 	if orders.cast_no_target(clone, ab, orders.PRIO.COMBO, wait, 0.1, false, "x6_aw_reunion") then
 		ST.reunion_until = ctx.now + wait
 		combat.guard_cast(clone, ab, ctx.now, wait)

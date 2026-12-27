@@ -1,3 +1,4 @@
+local cfg = use("core.cfg")
 local orders = use("core.orders")
 local combat = use("heroes.combat_core")
 
@@ -25,6 +26,7 @@ local K = {
 	ORDER_ATK_MOVE = Enum.UnitOrder.DOTA_UNIT_ORDER_ATTACK_MOVE,
 	ORDER_MOVE = Enum.UnitOrder.DOTA_UNIT_ORDER_MOVE_TO_POSITION,
 	STATE_INVULN = Enum.ModifierState.MODIFIER_STATE_INVULNERABLE,
+	STATE_CMD_RESTR = Enum.ModifierState.MODIFIER_STATE_COMMAND_RESTRICTED,
 }
 
 local TIER_KEYS = {
@@ -54,6 +56,7 @@ local ST = {
 	stomp_t = {},
 	summary = {},
 	clone = nil,
+	next_illu_t = 0,
 }
 
 function M.get_camps()
@@ -427,6 +430,55 @@ function M.update_idle_summary(key, units, now, mode)
 	write_summary(key, n, 0, 0, 0, mode or 0, n > 0 and "idle" or "none", avg_hp_pct(units), now)
 end
 
+function M.collect_farm_illusions(ctx)
+	local out = {}
+	local n = 0
+	local list = ctx.my_illusions
+	if list == nil then return out end
+	for i = 1, #list do
+		local u = list[i]
+		if u ~= nil and Entity.IsAlive(u) and not Entity.IsDormant(u)
+			and not NPC.HasState(u, K.STATE_INVULN)
+			and not NPC.HasState(u, Enum.ModifierState.MODIFIER_STATE_OUT_OF_GAME)
+			and not NPC.HasState(u, K.STATE_CMD_RESTR) then
+			n = n + 1
+			out[n] = u
+		end
+	end
+	return out
+end
+
+function M.tick_illusions(ctx)
+	local u = cfg.v.utility
+	if not u.enabled or not u.illusion_farm or not ctx.in_game or not ctx.me_alive or ctx.me == nil or ctx.me_player == nil then
+		return
+	end
+	if ctx.me_name == "npc_dota_hero_terrorblade" and cfg.v.heroes.terrorblade.illusion_farm then
+		return
+	end
+	if ctx.now < ST.next_illu_t then return end
+	ST.next_illu_t = ctx.now + 0.22
+	local list = M.collect_farm_illusions(ctx)
+	if #list == 0 then
+		if cfg.v.overlay.enabled and cfg.v.overlay.farm_hud then
+			M.update_idle_summary("uni_illusions", list, ctx.now, u.illusion_farm_mode or 1)
+		end
+		return
+	end
+	if combat.is_combo_active(ctx.now) then
+		M.on_combo_active("uni_illusions", list, ctx.now)
+		return
+	end
+	M.run_summons(ctx.me, list, ctx, {
+		key = "uni_illusions",
+		mode = u.illusion_farm_mode or 1,
+		max_dist = u.illusion_farm_range or 3000,
+		tiers = u.illusion_farm_tiers,
+		dodge_stomp = true,
+		pull_low_hp = false,
+	})
+end
+
 function M.run_summons(me, units, ctx, opts)
 	if me == nil or units == nil or #units == 0 or ctx.me_player == nil then return end
 	local now = ctx.now
@@ -621,6 +673,7 @@ function M.reset()
 	ST.stomp_t = {}
 	ST.summary = {}
 	ST.clone = nil
+	ST.next_illu_t = 0
 end
 
 return M

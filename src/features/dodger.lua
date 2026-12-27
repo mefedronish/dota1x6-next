@@ -28,6 +28,11 @@ local K = {
 		modifier_antimage_counterspell = true,
 		modifier_antimage_counterspell_custom_active = true,
 	},
+	ITEM_REFLECT_MODS = {
+		modifier_item_lotus_orb_active = true,
+		modifier_item_lotus_orb_custom_reflect = true,
+		modifier_alchemist_gold_shiva_custom_reflect = true,
+	},
 	NO_THINK_STATES = {
 		[Enum.ModifierState.MODIFIER_STATE_STUNNED] = true,
 		[Enum.ModifierState.MODIFIER_STATE_HEXED] = true,
@@ -130,6 +135,8 @@ local ST = {
 	cast_seq = 0,
 	proj_seq = 0,
 	windup_seq = 0,
+	enemy_pos = {},
+	anti_init_cd = {},
 	font = nil,
 }
 
@@ -457,7 +464,13 @@ function F.execute_tool(ctx, tool, pos, lock)
 	return pos ~= nil and orders.cast_position(me, ab, pos, prio, lock, 0, false, "x6_dodger")
 end
 
-function F.tool_allowed_by_spell(spec, scfg)
+function F.tool_allowed_by_spell(spec, scfg, threat)
+	if threat ~= nil and threat.kind == "delayed" and spec.dispel and scfg.dispel then
+		return true
+	end
+	if threat ~= nil and threat.reflect and spec.reflect and scfg.reflect then
+		return true
+	end
 	local cat = spec.cat
 	if cat == "blink" then return scfg.blink == true end
 	if cat == "reflect" then return scfg.reflect == true end
@@ -524,13 +537,19 @@ function F.tool_usable(t, dg, st)
 		if not ward or Ability.GetLevel(ward) <= 0 then return false end
 	end
 	if t.name == "templar_assassin_meld" and (beh & behavior.DOTA_ABILITY_BEHAVIOR_AUTOCAST) == 0 then return false end
+	if t.name == "monkey_king_innate" and NPC.HasModifier(me, "modifier_monkey_king_innate_custom") then return false end
 	t.cast_point = math.max(0, Ability.GetCastPoint(ab, true) or 0)
 	t.disjoint = s.disjoint and not (s.dagger and st.broken_blink)
 	t.invul = s.invul
 	t.speed = nil
-	if t.name == "falcon_blade" then
-		t.range = combat.special(ab, "range", 270)
-		t.speed = t.range / combat.special(ab, "duration", 0.18)
+	if t.name == "razor_unstable_current" then
+		if combat.has_talent(me, "modifier_razor_current_7") then
+			t.range = 1400
+			t.speed = 3500
+		else
+			t.range = combat.special(ab, "dash_range", 350) + (combat.has_talent(me, "modifier_razor_hero_4") and 100 or 0)
+			t.speed = combat.special(ab, "dash_speed", 2000)
+		end
 	elseif s.dagger then
 		t.range = combat.special(ab, st.broken_blink and "break_range" or "blink_range", combat.cast_range(ab, 0))
 	elseif s.push then
@@ -602,13 +621,18 @@ function F.check_pending_cast(ctx)
 	return true
 end
 
-function F.counters(t, threat, is_zone)
+function F.counters(t, threat, is_zone, me)
 	local s = t.spec
 	if t.invul or (s.bkb and threat.bkb and not threat.pierces) then return true end
 	if threat.kind == "delayed" then
 		return s.auto_dispel and threat.can_dispel and threat.scfg.dispel and cfg.v.dodger.auto_dispel
 	end
-	if s.reflect and threat.reflect then return true end
+	if s.reflect and threat.reflect then
+		if t.is_item and me ~= nil and NPC.HasAnyModifier(me, K.ITEM_REFLECT_MODS) then
+			return false
+		end
+		return true
+	end
 	if s.dmg and not threat.cc then return not t.is_item or threat.phys end
 	if s.phys and threat.phys and not threat.cc then return true end
 	if threat.kind == "proj" then return t.disjoint and threat.dodgeable end
@@ -637,7 +661,7 @@ function F.pick_best_tool(ctx, dg, threat, lead)
 	for i = 1, #ST.my_tools do
 		local t = ST.my_tools[i]
 		local s = t.spec
-		if s.cost < best_cost and F.tool_allowed_by_spell(s, threat.scfg) and F.tool_usable(t, dg, st) and F.counters(t, threat, is_zone) then
+		if s.cost < best_cost and F.tool_allowed_by_spell(s, threat.scfg, threat) and F.tool_usable(t, dg, st) and F.counters(t, threat, is_zone, ctx.me) then
 			local remaining = threat.tti - t.cast_point - ping
 			local disjoint = threat.kind == "proj" and threat.dodgeable and t.disjoint
 			local win = (disjoint and s.disjoint_win) or (is_zone and s.aoe_win) or s.win
@@ -1939,6 +1963,191 @@ local function step_creep_aoes(ctx, dg)
 	return F.try_sidestep(ctx, dg, best, (ctx.ping or 0) + 0.07)
 end
 
+function F.enemy_has_init_threat(e)
+	local emana = NPC.GetMana(e) or 0
+	for i = 0, 15 do
+		local ab = NPC.GetAbilityByIndex(e, i)
+		if ab ~= nil and not Ability.IsHidden(ab) and not Ability.IsPassive(ab, false)
+			and Ability.GetLevel(ab) > 0 and Ability.IsReady(ab) and Ability.IsCastable(ab, emana) then
+			return true
+		end
+	end
+	for i = 1, #K.ITEM_SLOTS do
+		local it = NPC.GetItemByIndex(e, K.ITEM_SLOTS[i])
+		if it ~= nil and Ability.IsReady(it) then
+			local key = ddb.normalize_name(Ability.GetName(it))
+			if ddb.INIT_THREAT_ITEMS[key] then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+function F.enemy_recently_blinked(e)
+	for i = 1, #K.ITEM_SLOTS do
+		local it = NPC.GetItemByIndex(e, K.ITEM_SLOTS[i])
+		if it ~= nil then
+			local key = ddb.normalize_name(Ability.GetName(it))
+			if ddb.BLINK_ITEMS[key] then
+				local el = Ability.SecondsSinceLastUse(it)
+				if el ~= nil and el >= 0 and el <= 0.45 then
+					return true
+				end
+			end
+		end
+	end
+	for i = 0, 15 do
+		local ab = NPC.GetAbilityByIndex(e, i)
+		if ab ~= nil and Ability.GetLevel(ab) > 0 then
+			local key = ddb.normalize_name(Ability.GetName(ab))
+			if ddb.BLINK_SPELLS[key] then
+				local el = Ability.SecondsSinceLastUse(ab)
+				if el ~= nil and el >= 0 and el <= 0.45 then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+function F.try_anti_init(ctx, dg, can_fire)
+	if not dg.anti_init then return false end
+	local now = ctx.now
+	local enemies = ctx.enemies
+	local mx, my = ctx.me_x, ctx.me_y
+	local range_limit = dg.anti_init_range or 650
+	local epos_map = ST.enemy_pos
+	local trigger_e = nil
+	local trigger_idx = -1
+	local trigger_d = 99999
+
+	for i = 1, #enemies do
+		local e = enemies[i]
+		if e ~= nil and Entity.IsAlive(e) and not Entity.IsDormant(e) and not NPC.IsIllusion(e) then
+			local idx = Entity.GetIndex(e)
+			local ex, ey = Entity.GetAbsOriginXYZ(e)
+			local dx = ex - mx
+			local dy = ey - my
+			local cur_d = math.sqrt(dx * dx + dy * dy)
+			local prev = epos_map[idx]
+			local jump_d = 0
+			local dt = 99
+			local prev_dist = 0
+			if prev ~= nil then
+				local jx = ex - prev.x
+				local jy = ey - prev.y
+				jump_d = math.sqrt(jx * jx + jy * jy)
+				dt = now - prev.t
+				prev_dist = prev.dist
+				prev.x = ex
+				prev.y = ey
+				prev.t = now
+				prev.dist = cur_d
+			else
+				epos_map[idx] = { x = ex, y = ey, t = now, dist = cur_d }
+			end
+
+			if can_fire and trigger_e == nil and cur_d <= range_limit and now >= (ST.anti_init_cd[idx] or 0) then
+				local jumped_in = prev ~= nil and dt <= 0.18 and jump_d >= 280 and prev_dist > 320
+				local blinked_fow = (prev == nil or dt > 0.35) and F.enemy_recently_blinked(e)
+				if (jumped_in or blinked_fow) and not combat.is_disabled(e)
+					and not NPC.HasState(e, modifier_state.MODIFIER_STATE_INVULNERABLE)
+					and not NPC.HasState(e, modifier_state.MODIFIER_STATE_OUT_OF_GAME)
+					and not NPC.HasState(e, modifier_state.MODIFIER_STATE_UNTARGETABLE)
+					and not NPC.HasState(e, modifier_state.MODIFIER_STATE_UNTARGETABLE_ENEMY)
+					and (F.enemy_has_init_threat(e) or cur_d <= 550) then
+					trigger_e = e
+					trigger_idx = idx
+					trigger_d = cur_d
+				end
+			end
+		end
+	end
+
+	if trigger_e == nil then return false end
+
+	local me = ctx.me
+	local st = F.get_tool_state(ctx)
+	if st.stunned or st.channel or NPC.HasState(me, modifier_state.MODIFIER_STATE_INVISIBLE) then
+		return false
+	end
+	if st.silenced and st.muted then return false end
+
+	local bkb_on = combat.is_bkb(trigger_e)
+	local linken_ready, block_rem, has_reflect = combat.spell_defense(trigger_e, now)
+	local bonus = NPC.GetCastRangeBonus(me) or 0
+	local me_hull = NPC.GetHullRadius(me) or 24
+	local en_hull = NPC.GetHullRadius(trigger_e) or 24
+	local best_ab, best_spec, best_name, best_prio = nil, nil, nil, -1
+
+	if dg.items and not st.muted then
+		for i = 1, #K.ITEM_SLOTS do
+			local it = NPC.GetItemByIndex(me, K.ITEM_SLOTS[i])
+			if it ~= nil and Item.IsItemEnabled(it) and Ability.IsReady(it) and Ability.IsActivated(it)
+				and Ability.IsCastable(it, st.mana) and not Ability.IsInAbilityPhase(it) then
+				local key = ddb.normalize_name(Ability.GetName(it))
+				local spec = ddb.ANTI_INIT_ITEMS[key]
+				if spec ~= nil and spec.prio > best_prio and combat.is_item_enabled(key)
+					and (not bkb_on or spec.pierces_bkb)
+					and not (spec.cast == "target" and (has_reflect or (spec.linken and (linken_ready or block_rem > 0)))) then
+					local eff_r = combat.cast_range(it, 600) + bonus + me_hull + en_hull
+					if trigger_d <= eff_r then
+						best_ab, best_spec, best_name, best_prio = it, spec, key, spec.prio
+					end
+				end
+			end
+		end
+	end
+
+	if dg.spells and not st.silenced then
+		local hkey = ctx.me_name ~= nil and ctx.me_name:sub(15) or nil
+		local hcfg = (hkey and cfg.v.heroes[hkey]) or cfg.v.heroes.universal
+		for i = 0, 15 do
+			local ab = NPC.GetAbilityByIndex(me, i)
+			if ab ~= nil and not Ability.IsHidden(ab) and not Ability.IsPassive(ab, false)
+				and Ability.GetLevel(ab) > 0 and Ability.IsReady(ab) and Ability.IsActivated(ab)
+				and Ability.IsCastable(ab, st.mana) and not Ability.IsInAbilityPhase(ab) then
+				local raw = Ability.GetName(ab)
+				local key = ddb.normalize_name(raw)
+				local spec = ddb.ANTI_INIT_SPELLS[key]
+				if spec ~= nil and spec.prio > best_prio and (hcfg == nil or combat.is_ability_enabled(hcfg, raw))
+					and (not bkb_on or spec.pierces_bkb)
+					and not (spec.cast == "target" and (has_reflect or (spec.linken and (linken_ready or block_rem > 0)))) then
+					local eff_r
+					if spec.cast == "no_target" or spec.cast == "self_pos" then
+						eff_r = (spec.radius or 350) + en_hull - 15
+					else
+						eff_r = combat.cast_range(ab, 600) + bonus + me_hull + en_hull
+					end
+					if trigger_d <= eff_r then
+						best_ab, best_spec, best_name, best_prio = ab, spec, key, spec.prio
+					end
+				end
+			end
+		end
+	end
+
+	if best_ab == nil then return false end
+
+	local ok
+	if best_spec.cast == "target" then
+		ok = orders.cast_target(me, best_ab, trigger_e, orders.PRIO.DODGE, 0.14, 0, false, "x6_anti_init")
+	elseif best_spec.cast == "self_pos" then
+		ok = orders.cast_position(me, best_ab, Vector(ctx.me_x, ctx.me_y, ctx.me_z), orders.PRIO.DODGE, 0.14, 0, false, "x6_anti_init")
+	else
+		ok = orders.cast_no_target(me, best_ab, orders.PRIO.DODGE, 0.14, 0, false, "x6_anti_init")
+	end
+	if ok then
+		ST.anti_init_cd[trigger_idx] = now + 2.5
+		ST.post_cast_until = now + (ctx.ping or 0) + 0.08
+		log.info("anti_init", { enemy = NPC.GetUnitName(trigger_e), tool = best_name })
+		return true
+	end
+	return false
+end
+
 function M.on_update(ctx)
 	local dg = cfg.v.dodger
 	if not dg.enabled or not ctx.in_game or not ctx.me_alive or ctx.me == nil then
@@ -1969,7 +2178,12 @@ function M.on_update(ctx)
 	F.scan_cast_phases(ctx, dg)
 	F.update_delayed_debuffs(ctx)
 
-	if not allow_order then return end
+	if not allow_order then
+		if dg.anti_init then F.try_anti_init(ctx, dg, false) end
+		return
+	end
+	if ST.threat_count == 0 and dg.anti_init and F.try_anti_init(ctx, dg, true) then return end
+	if ST.threat_count > 0 and dg.anti_init then F.try_anti_init(ctx, dg, false) end
 	if ST.threat_count == 0 and next(ST.creep_aoes) ~= nil and step_creep_aoes(ctx, dg) then return end
 	if ST.threat_count == 0 and (not dg.auto_dispel or not next(ST.dispel_watch)
 		or (not ST.dispel_dirty and now < ST.next_dispel_scan)) then return end
@@ -2117,6 +2331,8 @@ function M.on_game_end()
 	ST.cast_seq = 0
 	ST.proj_seq = 0
 	ST.windup_seq = 0
+	ST.enemy_pos = {}
+	ST.anti_init_cd = {}
 	PT_CACHE = {}
 	PT_CACHE_N = 0
 end

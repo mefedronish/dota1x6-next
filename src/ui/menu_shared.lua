@@ -60,6 +60,12 @@ local function build_core(v, api)
 	end)
 	w_prof_hud = cfg.switch(gear, v.core, "profiler_hud", "x6_core_profiler_hud", false, "\u{f06e}", "x6_core_profiler_hud_tip")
 	local w_rec = cfg.switch(gear, v.core, "record_actions", "x6_core_record", false, "\u{f111}", "x6_core_record_tip")
+	local umbrella = use("core.umbrella")
+	local w_pause = cfg.switch(g_main, v.core, "pause_umbrella", "x6_core_pause_umbrella", false, "\u{f04c}", "x6_core_pause_umbrella_tip", umbrella.sync)
+	local w_count = cfg.label(g_main, "x6_core_umbrella_count", "\u{f05a}", umbrella.status_text)
+	use("core.loc").tip(w_count, "x6_core_umbrella_count_tip")
+	local w_retry = cfg.button(g_main, "x6_core_umbrella_retry", umbrella.recheck, "\u{f021}", "x6_core_umbrella_retry_tip")
+	umbrella.init(w_count, w_retry)
 	local w_hud = cfg.switch(g_main, v.core, "hud_badges", "x6_core_hud_badges", true, "\u{f205}", "x6_core_hud_badges_tip")
 	local w_micro = cfg.switch(g_main, v.core, "auto_micro", "x6_core_auto_micro", true, "\u{f0c0}", "x6_core_auto_micro_tip")
 
@@ -85,6 +91,8 @@ local function build_core(v, api)
 
 	api.add_refresh(function()
 		local on = v.core.enabled
+		w_pause:Disabled(not on)
+		umbrella.sync()
 		w_dbg:Disabled(not on)
 		w_prof:Disabled(not on)
 		w_prof_hud:Disabled(not on or not v.core.profiler)
@@ -230,9 +238,12 @@ local function build_dodger(v, api)
 	local g_tools = cfg.group(page, "x6_grp_dodger_tools", Enum.GroupSide.Right)
 
 	local deps = {}
+	local ai_deps = {}
 	local function sync()
 		local on = v.core.enabled and v.dodger.enabled
 		for i = 1, #deps do deps[i]:Disabled(not on) end
+		local ai_on = on and v.dodger.anti_init
+		for i = 1, #ai_deps do ai_deps[i]:Disabled(not ai_on) end
 	end
 
 	local w_en = cfg.switch(g_main, v.dodger, "enabled", "x6_dg_enable", true, "\u{f3ed}", "x6_dg_enable_tip", sync)
@@ -247,6 +258,10 @@ local function build_dodger(v, api)
 	deps[#deps + 1] = cfg.switch(g_main, v.dodger, "auto_dispel", "x6_dg_dispel", true, "\u{f2f1}", "x6_dg_dispel_tip")
 	deps[#deps + 1] = cfg.switch(g_main, v.dodger, "creep_dispel", "x6_dg_creep_dispel", false, "\u{f2f1}", "x6_dg_creep_dispel_tip")
 	deps[#deps + 1] = cfg.switch(g_main, v.dodger, "creep_dodge", "x6_dg_creep_dodge", false, "\u{f554}", "x6_dg_creep_dodge_tip")
+	local w_ai = cfg.switch(g_main, v.dodger, "anti_init", "x6_dg_anti_init", true, "\u{f0e7}", "x6_dg_anti_init_tip", sync)
+	deps[#deps + 1] = w_ai
+	local g_ai = cfg.gear(w_ai, "x6_dg_anti_init_gear")
+	ai_deps[#ai_deps + 1] = cfg.slider(g_ai, v.dodger, "anti_init_range", "x6_dg_anti_init_range", 350, 900, 650, "%d", "\u{f1ce}")
 	deps[#deps + 1] = cfg.switch(g_tools, v.dodger, "items", "x6_dg_items", true, "\u{f0b1}")
 	deps[#deps + 1] = cfg.switch(g_tools, v.dodger, "spells", "x6_dg_spells", true, "\u{f0d0}")
 	deps[#deps + 1] = cfg.switch(g_tools, v.dodger, "use_bkb", "x6_dg_bkb", true, "\u{f132}", "x6_dg_bkb_tip")
@@ -302,6 +317,7 @@ local function build_utility(v, api)
 	local draft_deps = {}
 	local treas_deps = {}
 	local reroll_deps = {}
+	local illu_deps = {}
 	local reroll_btn = nil
 
 	local function sync()
@@ -319,6 +335,8 @@ local function build_utility(v, api)
 		for i = 1, #treas_deps do treas_deps[i]:Disabled(not tr_on) end
 		local rr_on = on and v.utility.reroll
 		for i = 1, #reroll_deps do reroll_deps[i]:Disabled(not rr_on) end
+		local il_on = on and v.utility.illusion_farm
+		for i = 1, #illu_deps do illu_deps[i]:Disabled(not il_on) end
 		if reroll_btn then reroll_btn:Disabled(not rr_on) end
 	end
 
@@ -342,6 +360,14 @@ local function build_utility(v, api)
 	local g_orbs = cfg.gear(w_orbs, "x6_ut_orbs_gear")
 	orbs_deps[#orbs_deps + 1] = cfg.slider(g_orbs, v.utility, "orbs_delay", "x6_ut_orbs_delay", 0, 30, 2, "%d s", "\u{f2f2}", "x6_ut_orbs_delay_tip")
 	orbs_deps[#orbs_deps + 1] = cfg.switch(g_orbs, v.utility, "orbs_deliver", "x6_ut_orbs_deliver", true, "\u{f48b}", "x6_ut_orbs_deliver_tip")
+	deps[#deps + 1] = cfg.switch(g_main, v.utility, "courier_burst", "x6_ut_cour_burst", true, "\u{f48b}", "x6_ut_cour_burst_tip")
+
+	local w_ilf = cfg.switch(g_main, v.utility, "illusion_farm", "x6_ut_illu_farm", false, "\u{f1bb}", "x6_ut_illu_farm_tip", sync)
+	deps[#deps + 1] = w_ilf
+	local g_ilf = cfg.gear(w_ilf, "x6_ut_illu_farm_gear")
+	illu_deps[#illu_deps + 1] = cfg.combo(g_ilf, v.utility, "illusion_farm_mode", "x6_farm_mode", { "x6_farm_mode_pack", "x6_farm_mode_split" }, 1, "\u{f074}")
+	illu_deps[#illu_deps + 1] = cfg.slider(g_ilf, v.utility, "illusion_farm_range", "x6_farm_range", 1200, 6000, 3000, "%d", "\u{f1ce}")
+	illu_deps[#illu_deps + 1] = cfg.multi_select(g_ilf, v.utility, "illusion_farm_tiers", "x6_farm_tiers", use("ui.menu_hero_abilities").CAMP_TIER_ITEMS, true, "x6_farm_tiers_tip")
 
 	local w_treas = cfg.switch(g_main, v.utility, "treasure", "x6_ut_treasure", true, "\u{f5b8}", "x6_ut_treasure_tip", sync)
 	deps[#deps + 1] = w_treas
@@ -470,6 +496,69 @@ local function build_meta(v, api)
 	end)
 end
 
+local function build_pve_farm(v, api)
+	local page = api.make_tab("1x6 Next", "PvE & Farm", "\u{f1bb}")
+	local g_pve = cfg.group(page, "x6_grp_pve_combo", Enum.GroupSide.Left)
+	local g_afk = cfg.group(page, "x6_grp_afk_farm", Enum.GroupSide.Right)
+	local pve = v.pve
+	local farm = v.farm
+
+	local pve_deps = {}
+	local afk_deps = {}
+	local function sync()
+		local on = v.core.enabled
+		local pve_on = on and pve.enabled
+		local afk_on = on and farm.afk_enabled
+		for i = 1, #pve_deps do pve_deps[i]:Disabled(not pve_on) end
+		for i = 1, #afk_deps do afk_deps[i]:Disabled(not afk_on) end
+	end
+
+	local w_pve_en = cfg.switch(g_pve, pve, "enabled", "x6_pve_enable", true, "\u{f0e7}", "x6_pve_enable_tip", sync)
+	local w_pve_key = cfg.bind(g_pve, pve, "key_bind", "x6_pve_key", Enum.ButtonCode.KEY_NONE, "\u{f11c}", "x6_pve_key_tip", "x6_pve_bind_name", false)
+	cfg.bind_codes(w_pve_key, pve, "key_code")
+	pve_deps[#pve_deps + 1] = w_pve_key
+	pve_deps[#pve_deps + 1] = cfg.switch(g_pve, pve, "on_hero_combo", "x6_pve_on_hero", true, "\u{f05b}", "x6_pve_on_hero_tip")
+	pve_deps[#pve_deps + 1] = cfg.switch(g_pve, pve, "use_items", "x6_pve_items", true, "\u{f0b1}")
+	pve_deps[#pve_deps + 1] = cfg.switch(g_pve, pve, "use_spells", "x6_pve_spells", true, "\u{f0d0}")
+	pve_deps[#pve_deps + 1] = cfg.combo(g_pve, pve, "ult_mode", "x6_pve_ult_mode", { "x6_pve_ult_boss", "x6_pve_ult_never", "x6_pve_ult_always" }, 0, "\u{f005}", "x6_pve_ult_mode_tip")
+	local g_pve_opt = cfg.gear(w_pve_en, "x6_pve_gear")
+	pve_deps[#pve_deps + 1] = cfg.slider(g_pve_opt, pve, "range", "x6_pve_range", 600, 1800, 1200, "%d", "\u{f1ce}")
+	pve_deps[#pve_deps + 1] = cfg.slider(g_pve_opt, pve, "hover_radius", "x6_pve_hover_r", 100, 400, 220, "%d", "\u{f05b}", "x6_pve_hover_r_tip")
+	pve_deps[#pve_deps + 1] = cfg.switch(g_pve_opt, pve, "include_patrols", "x6_pve_patrols", true, "\u{f0c0}")
+	pve_deps[#pve_deps + 1] = cfg.switch(g_pve_opt, pve, "include_neutrals", "x6_pve_neutrals", false, "\u{f1bb}")
+	pve_deps[#pve_deps + 1] = cfg.switch(g_pve_opt, pve, "use_bkb", "x6_pve_bkb", false, "\u{f132}", "x6_pve_bkb_tip")
+	pve_deps[#pve_deps + 1] = cfg.switch(g_pve_opt, pve, "use_blink", "x6_pve_blink", false, "\u{f0e7}")
+	pve_deps[#pve_deps + 1] = cfg.switch(g_pve_opt, pve, "orbwalk", "x6_pve_orbwalk", true, "\u{f54b}")
+	pve_deps[#pve_deps + 1] = cfg.switch(g_pve_opt, pve, "draw_target", "x6_pve_draw", true, "\u{f06e}")
+
+	local w_afk_en = cfg.switch(g_afk, farm, "afk_enabled", "x6_afk_enable", false, "\u{f1bb}", "x6_afk_enable_tip", function(on)
+		use("features.afk_farm").set_enabled(on)
+		sync()
+	end)
+	local w_afk_key = cfg.bind(g_afk, farm, "afk_key_bind", "x6_afk_key", Enum.ButtonCode.KEY_NONE, "\u{f11c}", "x6_afk_key_tip", "x6_afk_bind_name", true)
+	cfg.bind_codes(w_afk_key, farm, "afk_key_code")
+	afk_deps[#afk_deps + 1] = w_afk_key
+	afk_deps[#afk_deps + 1] = cfg.slider(g_afk, farm, "afk_base_lead", "x6_afk_base_lead", 5, 25, 10, "%d s", "\u{f017}", "x6_afk_base_lead_tip")
+	afk_deps[#afk_deps + 1] = cfg.switch(g_afk, farm, "afk_use_tp", "x6_afk_tp", true, "\u{f135}", "x6_afk_tp_tip")
+	afk_deps[#afk_deps + 1] = cfg.switch(g_afk, farm, "afk_spells", "x6_afk_spells", true, "\u{f0d0}")
+	afk_deps[#afk_deps + 1] = cfg.switch(g_afk, farm, "afk_items", "x6_afk_items", true, "\u{f0b1}")
+	local g_afk_opt = cfg.gear(w_afk_en, "x6_afk_gear")
+	afk_deps[#afk_deps + 1] = cfg.slider(g_afk_opt, farm, "afk_max_range", "x6_farm_range", 1200, 6000, 3200, "%d", "\u{f1ce}")
+	afk_deps[#afk_deps + 1] = cfg.multi_select(g_afk_opt, farm, "afk_tiers", "x6_farm_tiers", use("ui.menu_hero_abilities").CAMP_TIER_ITEMS, true, "x6_farm_tiers_tip")
+	afk_deps[#afk_deps + 1] = cfg.slider(g_afk_opt, farm, "afk_heal_hp", "x6_afk_heal_hp", 15, 70, 35, "%d%%", "\u{f004}")
+	afk_deps[#afk_deps + 1] = cfg.slider(g_afk_opt, farm, "afk_min_mana", "x6_afk_min_mana", 0, 80, 30, "%d%%", "\u{f043}")
+	afk_deps[#afk_deps + 1] = cfg.slider(g_afk_opt, farm, "afk_danger_range", "x6_afk_danger", 600, 2000, 1100, "%d", "\u{f071}")
+	afk_deps[#afk_deps + 1] = cfg.switch(g_afk_opt, farm, "afk_bounty", "x6_afk_bounty", true, "\u{f51e}")
+	afk_deps[#afk_deps + 1] = cfg.switch(g_afk_opt, farm, "afk_fight_duel", "x6_afk_duel", true, "\u{f0e7}")
+	afk_deps[#afk_deps + 1] = cfg.switch(g_afk_opt, farm, "afk_ult_boss", "x6_afk_ult_boss", true, "\u{f005}")
+
+	api.add_refresh(function()
+		w_pve_en:Disabled(not v.core.enabled)
+		w_afk_en:Disabled(not v.core.enabled)
+		sync()
+	end)
+end
+
 function M.build_all(v, api)
 	build_core(v, api)
 	build_items(v, api)
@@ -477,6 +566,7 @@ function M.build_all(v, api)
 	build_dodger(v, api)
 	build_chain(v, api)
 	build_utility(v, api)
+	build_pve_farm(v, api)
 	build_fow(v, api)
 	build_meta(v, api)
 end

@@ -6,6 +6,7 @@ local combat = use("heroes.combat_core")
 local M = {}
 
 local K = {
+	ITEM_PFX = "it" .. "em_",
 	HERO_NAME = "npc_dota_hero_arc_warden",
 	Q = "arc_warden_flux_custom",
 	W = "arc_warden_magnetic_field_custom",
@@ -15,6 +16,7 @@ local K = {
 	MOD_FIELD = "modifier_arc_warden_magnetic_field_custom_speed",
 	MOD_FIELD_THINKER = "modifier_arc_warden_magnetic_field_custom_thinker_speed",
 	MOD_OCT_ACTIVE = "modifier_item_octarine_core_custom_active",
+	MOD_GOLD_OCT_ACTIVE = "modifier_item_alchemist_gold_octarine_active",
 	AB_NO_TARGET = Enum.AbilityBehavior.DOTA_ABILITY_BEHAVIOR_NO_TARGET,
 	AB_POINT = Enum.AbilityBehavior.DOTA_ABILITY_BEHAVIOR_POINT,
 	AB_UNIT = Enum.AbilityBehavior.DOTA_ABILITY_BEHAVIOR_UNIT_TARGET,
@@ -55,12 +57,13 @@ local ILL_TIERS = { easy = true, medium = true, hard = false, ancient = false }
 local OFF_DEF_ITEMS = { "sheepstick", "cyclone", "wind_waker" }
 local SELF_DEF_ITEMS = { "ghost", "ethereal_blade", "glimmer_cape", "black_king_bar" }
 local BLINK_KEYS = { "blink", "arcane_blink", "swift_blink", "overwhelming_blink" }
-local MIDAS_NAMES = { "item_hand_of_midas_custom", "item_hand_of_midas" }
+local MIDAS_NAMES = { "it" .. "em_hand_of_midas_custom", "it" .. "em_hand_of_midas" }
+local MIDAS_PATROL = "it" .. "em_patrol_midas"
 local DAGON_FRAGS = { "dagon" }
 local OCT_FRAGS = { "octarine_core", "alchemist_gold_octarine" }
 local MANTA_FRAGS = { "manta" }
 local SELF_FARM_KEYS = { "mjollnir", "shivas_guard", "alchemist_gold_shiva", "mask_of_madness" }
-local PT_FARM_KEYS = { "gungir", "starforge_seal", "meteor_hammer" }
+local PT_FARM_KEYS = { "gungir", "starforge_seal", "alchemist_gold_khanda", "meteor_hammer" }
 
 local ITEM_CFG_KEY = {
 	mjollnir = "mjollnir",
@@ -69,6 +72,7 @@ local ITEM_CFG_KEY = {
 	mask_of_madness = "mom",
 	gungir = "gungir",
 	starforge_seal = "starforge",
+	alchemist_gold_khanda = "starforge",
 	meteor_hammer = "meteor",
 }
 
@@ -265,6 +269,19 @@ local function find_item_exact(unit, names, mana)
 	return nil
 end
 
+local function find_item_single_key(unit, want_key, mana)
+	for s = 1, #K.SLOTS do
+		local it = NPC.GetItemByIndex(unit, K.SLOTS[s])
+		if it ~= nil then
+			local name = Ability.GetName(it)
+			if name ~= nil and combat.normalize_name(name) == want_key and item_ready(unit, it, mana) then
+				return it
+			end
+		end
+	end
+	return nil
+end
+
 local function find_item_key(unit, keys, mana, hcfg)
 	for s = 1, #K.SLOTS do
 		local it = NPC.GetItemByIndex(unit, K.SLOTS[s])
@@ -312,7 +329,7 @@ end
 
 local function try_octarine_first(clone, now, mana, hcfg)
 	if not farm_item_on(hcfg, "octarine") then return false end
-	if NPC.HasModifier(clone, K.MOD_OCT_ACTIVE) then return false end
+	if NPC.HasModifier(clone, K.MOD_OCT_ACTIVE) or NPC.HasModifier(clone, K.MOD_GOLD_OCT_ACTIVE) then return false end
 	local oct = find_item_frag(clone, OCT_FRAGS, mana)
 	if oct == nil then return false end
 	return cast_item_self_or_no(clone, oct, now, "x6_awf_oct", orders.PRIO.FARM)
@@ -333,21 +350,24 @@ local function try_defense_and_reunion(clone, ctx, hcfg)
 	local bonus = NPC.GetCastRangeBonus(clone) or 0
 	if enemy ~= nil and Entity.IsEntity(enemy) and Entity.IsAlive(enemy)
 		and NPC.IsVisible(enemy) and not combat.is_bkb(enemy) then
-		local dist = combat.unit_dist(clone, enemy)
-		for i = 1, #OFF_DEF_ITEMS do
-			local it = find_item_key(clone, { OFF_DEF_ITEMS[i] }, mana)
-			if it ~= nil then
-				local rng = combat.cast_range(it, 600) + bonus + 60
-				if dist <= rng and orders.cast_target(clone, it, enemy, orders.PRIO.UTILITY, 0.16, 0.08, false, "x6_awf_def") then
-					ST.cast_t = now + 0.25
-					return true
+		local linken_ready, block_rem, has_reflect = combat.spell_defense(enemy, now)
+		if not has_reflect and block_rem <= 0 and not linken_ready then
+			local dist = combat.unit_dist(clone, enemy)
+			for i = 1, #OFF_DEF_ITEMS do
+				local it = find_item_single_key(clone, OFF_DEF_ITEMS[i], mana)
+				if it ~= nil then
+					local rng = combat.cast_range(it, 600) + bonus + 60
+					if dist <= rng and orders.cast_target(clone, it, enemy, orders.PRIO.UTILITY, 0.16, 0.08, false, "x6_awf_def") then
+						ST.cast_t = now + 0.25
+						return true
+					end
 				end
 			end
 		end
 	end
 
 	for i = 1, #SELF_DEF_ITEMS do
-		local it = find_item_key(clone, { SELF_DEF_ITEMS[i] }, mana)
+		local it = find_item_single_key(clone, SELF_DEF_ITEMS[i], mana)
 		if it ~= nil and cast_item_self_or_no(clone, it, now, "x6_awf_sdef", orders.PRIO.UTILITY) then
 			return true
 		end
@@ -414,6 +434,10 @@ local function try_bounty_rune(clone, ctx, hcfg, mana)
 	if not hcfg.clone_farm_bounty then return false end
 	local idle = ST.camp_idx == nil or ST.phase == "travel"
 	if not idle then return false end
+	if Runes.Count() == 0 then
+		ST.rune = nil
+		return false
+	end
 	local runes = Runes.GetAll()
 	if runes == nil then return false end
 	local now = ctx.now
@@ -477,12 +501,19 @@ local function try_camp_items(clone, creeps, center, fattest, ctx, hcfg, mana)
 	local bonus = NPC.GetCastRangeBonus(clone) or 0
 
 	local midas = farm_item_on(hcfg, "midas") and find_item_exact(clone, MIDAS_NAMES, mana) or nil
+	if midas == nil and farm_item_on(hcfg, "midas") then
+		local pm = NPC.GetItem(clone, MIDAS_PATROL, true)
+		if pm ~= nil and (Item.GetCurrentCharges(pm) or 0) > 0 and item_ready(clone, pm, mana) then
+			midas = pm
+		end
+	end
 	if midas ~= nil then
 		local m_rng = combat.cast_range(midas, 600) + bonus + 60
 		local m_tgt, m_hp = nil, -1
 		for i = 1, #creeps do
 			local c = creeps[i]
-			if is_valid_creep_target(c) and not NPC.IsAncient(c) and not NPC.IsRoshan(c) and combat.unit_dist(clone, c) <= m_rng then
+			if is_valid_creep_target(c) and not NPC.IsAncient(c) and not NPC.IsRoshan(c)
+				and not NPC.HasModifier(c, "modifier_waveupgrade_boss") and combat.unit_dist(clone, c) <= m_rng then
 				local hp = Entity.GetMaxHealth(c) or 0
 				if hp > m_hp then
 					m_tgt, m_hp = c, hp

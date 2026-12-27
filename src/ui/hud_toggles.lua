@@ -64,6 +64,10 @@ local COMBO_HUD_ITEMS = {
 	alchemist_gold_khanda = true,
 	alchemist_gold_shiva = true,
 	meteor_hammer = true,
+	soul_ring = true,
+	muerta_mercy = true,
+	muerta_mercy_and_grace = true,
+	muerta_mercy_and_grace_full = true,
 	urn_of_shadows = true,
 	spirit_vessel = true,
 	blood_grenade = true,
@@ -91,6 +95,26 @@ local COMBO_HUD_ITEMS = {
 	crimson_guard = true,
 	pipe = true,
 	patrol_restrained_orb = true,
+	alchemist_gold_daedalus = true,
+	alchemist_gold_cuirass = true,
+	alchemist_gold_skadi = true,
+	alchemist_gold_heart = true,
+	solar_crest = true,
+	pavise = true,
+	butterfly = true,
+	orb_of_corrosion = true,
+	wraith_aura = true,
+	ash_legion_shield = true,
+	lotus_orb = true,
+	gale_guard = true,
+	crippling_crossbow = true,
+	essence_ring = true,
+	flayers_bota = true,
+	kobold_cup = true,
+	medallion_of_courage = true,
+	rippers_lash = true,
+	unstable_wand = true,
+	dagger_of_ristul = true,
 }
 
 local ST = {
@@ -311,6 +335,10 @@ local NO_BADGE_ABS = {
 	morphling_morph_agi_custom = true,
 	morphling_morph_str_custom = true,
 	morphling_morph_replicate_custom = true,
+	broodmother_spin_web_destroy_custom = true,
+	bane_nightmare_end_custom = true,
+	monkey_king_primal_spring_early_custom = true,
+	sandking_burrowstrike_custom_legendary_exit = true,
 }
 
 local function should_skip_ab_name(name)
@@ -322,12 +350,12 @@ end
 local function is_toggleable_ability(ab)
 	if ab == nil then return false end
 	if Ability.IsHidden(ab) then return false end
-	if Ability.IsInnatePassive(ab) then return false end
+	if Ability.IsInnatePassive(ab) and Ability.IsPassive(ab, false) then return false end
 	if Ability.IsAttributes(ab) then return false end
 	if Ability.IsPassive(ab, false) then return false end
 	local name = Ability.GetName(ab) or ""
 	if should_skip_ab_name(name) or NO_BADGE_ABS[name] then return false end
-	return not release
+	return true
 end
 
 local function get_cached_panel(key, name)
@@ -396,7 +424,7 @@ local function scan_hud(unit, now, is_clone, fast_rescan)
 		local va_n = 0
 		for i = 0, 23 do
 			local ab = NPC.GetAbilityByIndex(unit, i)
-			if ab ~= nil and not Ability.IsHidden(ab) and not Ability.IsAttributes(ab) and not Ability.IsInnatePassive(ab) then
+			if ab ~= nil and not Ability.IsHidden(ab) and not Ability.IsAttributes(ab) and not (Ability.IsInnatePassive(ab) and Ability.IsPassive(ab, false)) then
 				local aname = Ability.GetName(ab) or ""
 				if not should_skip_ab_name(aname) then
 					va_n = va_n + 1

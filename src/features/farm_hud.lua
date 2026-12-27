@@ -6,6 +6,7 @@ local theme = use("ui.theme")
 local item_icons = use("core.item_icons")
 local farm_core = use("core.farm_core")
 local aw_farm = use("heroes.arc_warden_farm")
+local afk_farm = use("features.afk_farm")
 
 local M = {}
 
@@ -14,6 +15,8 @@ local K = {
 	HERO_AW = "npc_dota_hero_arc_warden",
 	HERO_NP = "npc_dota_hero_furion",
 	HERO_EN = "npc_dota_hero_enigma",
+	HERO_TB = "npc_dota_hero_terrorblade",
+	HERO_BM = "npc_dota_hero_broodmother",
 	MOD_CLONE = "modifier_arc_warden_tempest_double",
 	MOD_CLONE_CUSTOM = "modifier_arc_warden_tempest_double_custom",
 	AW_W = 216,
@@ -371,6 +374,91 @@ local function draw_summons(hero_name, sum_key, title_key, farm_on)
 	end
 end
 
+local function draw_afk(c)
+	local me = c.me
+	local hs = afk_farm.get_hud_state()
+	local phase = hs.phase
+	local is_alert = phase == "defend" or phase == "retreat" or phase == "duel"
+	local w = 212
+	local h = K.HDR_H + 34
+	ST.w = w
+	ST.h = h
+	ST.visible = true
+	update_drag(w, h)
+
+	local x0, y0 = ST.x, ST.y
+	local x1 = x0 + w
+
+	local pill_txt, pill_bg, pill_tx
+	if is_alert then
+		pill_txt, pill_bg, pill_tx = loc.t("x6_fh_afk_pill_def"), TH.pill_hit_bg, TH.pill_hit_tx
+	elseif phase == "combo" then
+		pill_txt, pill_bg, pill_tx = loc.t("x6_fh_pill_combo"), TH.pill_combo_bg, TH.pill_combo_tx
+	else
+		pill_txt, pill_bg, pill_tx = loc.t("x6_fh_afk_pill_on"), TH.pill_farm_bg, TH.pill_farm_tx
+	end
+
+	draw_shell(x0, y0, w, h, c.me_name, loc.t("x6_fh_afk_title"), pill_txt, pill_bg, pill_tx, is_alert)
+
+	local status_txt, status_col = loc.t("x6_fh_afk_idle"), TH.t3
+	if phase == "defend" then
+		status_txt, status_col = loc.t("x6_fh_afk_defend"), TH.pill_hit_tx
+	elseif phase == "base_wait" then
+		status_txt, status_col = loc.t("x6_fh_afk_wait"), TH.hp_warn
+	elseif phase == "heal" then
+		status_txt, status_col = loc.t("x6_fh_afk_heal"), TH.hp_warn
+	elseif phase == "duel" then
+		status_txt, status_col = loc.t("x6_fh_afk_duel"), TH.pill_hit_tx
+	elseif phase == "retreat" then
+		status_txt, status_col = loc.t("x6_fh_afk_retreat"), TH.pill_hit_tx
+	elseif phase == "farm" then
+		status_txt, status_col = loc.t("x6_fh_afk_farm"), TH.hp
+	elseif phase == "travel" then
+		status_txt, status_col = loc.t("x6_fh_afk_travel"), TH.t2
+	elseif phase == "rune" then
+		status_txt, status_col = loc.t("x6_fh_afk_rune"), TH.hp_warn
+	elseif phase == "combo" then
+		status_txt, status_col = loc.t("x6_fh_st_combo"), TH.pill_combo_tx
+	elseif phase == "paused" then
+		status_txt, status_col = loc.t("x6_fh_afk_paused"), TH.t2
+	end
+
+	local ry = y0 + K.HDR_H + 4
+	Render.Text(ST.font_r, 10, status_txt, Vec2(x0 + K.PAD, ry), status_col)
+
+	local rt = nil
+	if (hs.wave_units or 0) > 0 then
+		rt = string.format("%d/%d", hs.wave_units, math.max(hs.wave_units, hs.wave_units_max or hs.wave_units))
+	elseif hs.wave_rem ~= nil and hs.wave_rem < 600 then
+		rt = string.format("%ds", math.ceil(hs.wave_rem))
+	end
+	if rt ~= nil then
+		local rsz = Render.TextSize(ST.font_s, 10, rt)
+		Render.Text(ST.font_s, 10, rt, Vec2(x1 - K.PAD - rsz.x, ry), is_alert and TH.pill_hit_tx or TH.t2)
+	end
+
+	local bw = w - K.PAD * 2
+	local bx = x0 + K.PAD
+	local by = ry + 15
+	local hp = Entity.GetHealth(me) or 0
+	local mhp = math.max(1, Entity.GetMaxHealth(me) or 1)
+	local hp_f = math.max(0, math.min(1, hp / mhp))
+	Render.FilledRect(Vec2(bx, by), Vec2(bx + bw, by + 4), TH.bar_bg, 2, K.ROUND_ALL)
+	if hp_f > 0 then
+		local hcol = hp_f > 0.5 and TH.hp or (hp_f > 0.25 and TH.hp_warn or TH.hp_low)
+		Render.FilledRect(Vec2(bx, by), Vec2(bx + bw * hp_f, by + 4), hcol, 2, K.ROUND_ALL)
+	end
+
+	local mana = NPC.GetMana(me) or 0
+	local mm = math.max(1, NPC.GetMaxMana(me) or 1)
+	local mp_f = math.max(0, math.min(1, mana / mm))
+	local my = by + 5
+	Render.FilledRect(Vec2(bx, my), Vec2(bx + bw, my + 3), TH.bar_bg, 1, K.ROUND_ALL)
+	if mp_f > 0 then
+		Render.FilledRect(Vec2(bx, my), Vec2(bx + bw * mp_f, my + 3), TH.mana, 1, K.ROUND_ALL)
+	end
+end
+
 function M.on_draw(c)
 	if not cfg.v.overlay.enabled or not cfg.v.overlay.farm_hud then
 		ST.visible = false
@@ -378,6 +466,11 @@ function M.on_draw(c)
 	end
 	if not c.in_game or c.me == nil then
 		ST.visible = false
+		return
+	end
+	if afk_farm.is_active() then
+		ensure_init(c.now)
+		draw_afk(c)
 		return
 	end
 	local nm = c.me_name
@@ -390,6 +483,20 @@ function M.on_draw(c)
 	elseif nm == K.HERO_EN then
 		ensure_init(c.now)
 		draw_summons(K.HERO_EN, "en_eidolons", "x6_fh_en_title", cfg.v.heroes.enigma.eidolon_farm)
+	elseif nm == K.HERO_TB and (cfg.v.heroes.terrorblade.illusion_farm or not (cfg.v.utility.enabled and cfg.v.utility.illusion_farm)) then
+		ensure_init(c.now)
+		draw_summons(K.HERO_TB, "tb_illusions", "x6_fh_tb_title", cfg.v.heroes.terrorblade.illusion_farm)
+	elseif nm == K.HERO_BM then
+		ensure_init(c.now)
+		draw_summons(K.HERO_BM, "bm_spiders", "x6_fh_bm_title", cfg.v.heroes.broodmother.spider_farm)
+	elseif cfg.v.utility.enabled and cfg.v.utility.illusion_farm then
+		local us = farm_core.get_summary("uni_illusions")
+		if us ~= nil and (us.count or 0) > 0 then
+			ensure_init(c.now)
+			draw_summons(nm, "uni_illusions", "x6_fh_illu_title", true)
+		else
+			ST.visible = false
+		end
 	else
 		ST.visible = false
 	end

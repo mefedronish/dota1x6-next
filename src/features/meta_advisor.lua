@@ -246,6 +246,7 @@ function F.reset_match_state()
 	ST.lp = -1
 	ST.lt = -1
 	ST.my_hid = nil
+	ST.plus_slot, ST.plus_page = nil, 1
 	ST.enemy_hids = {}
 	ST.counter_enemy = nil
 	ST.unavail_hids = {}
@@ -624,6 +625,146 @@ function F.recompute_pick()
 	ST.pick_preview_items = p_items
 end
 
+local PLUS = use("features.plus_db")
+local PAGE_KEYS = { "x6_ma_plus_items", "x6_ma_plus_alt", "x6_ma_plus_rates" }
+local STAGE_KEYS = { "x6_ma_plus_start", "x6_ma_plus_early", "x6_ma_plus_mid", "x6_ma_plus_late", "x6_ma_plus_sit", "x6_ma_plus_shard" }
+
+function F.prepare_plus(h, tag)
+	local all = PLUS[h.k]
+	if not all then return nil end
+	local slot = ST.plus_slot or tag
+	if not slot or slot < 1 or slot > 4 then
+		for i = 1, 4 do
+			if all[i] then slot = i; break end
+		end
+	end
+	if not slot then return nil end
+	local branch = all[slot]
+	local pages = branch and branch.pages or {}
+	local idx = F.clamp(ST.plus_page or 1, 1, math.max(1, #pages))
+	local page = pages[idx]
+	local view = { slot = slot, all = all, idx = idx, n = #pages, rows = {}, buttons = {}, cells = {} }
+	if not page then return view end
+	view.index = tostring(idx) .. "/" .. tostring(#pages)
+	view.kind = page[1]
+	local rows = page[2]
+	for i = 1, #rows do
+		local row = rows[i]
+		if view.kind == 3 then
+			local key = row[1]:gsub("^modifier_", ""):gsub("^" .. h.k:gsub("^npc_dota_hero_", "") .. "_", ""):gsub("^up_", "")
+			local title = key:gsub("_", " "):gsub("^%l", string.upper)
+			local num = string.format("%.1f", row[2]):gsub("%.0$", "")
+			view.rows[i] = { name = F.short_text(title, 18), full = row[1], value = num .. "%" }
+		else
+			local icons = {}
+			for j, key in ipairs(row[2]) do
+				local title = key:gsub("_custom$", ""):gsub("_", " "):gsub("%f[%a]%l", string.upper)
+				icons[j] = { k = key, name = title, short = title:sub(1, 3), owned = ST.owned[key] }
+			end
+			view.rows[i] = { title = STAGE_KEYS[row[1]], icons = icons }
+		end
+	end
+	return view
+end
+
+function F.plus_btn(view, id, label, active, selected, x, y, w, h, fs)
+	local r = view.buttons[id]
+	if not r then r = {}; view.buttons[id] = r end
+	F.set_rect(r, x, y, w, h)
+	r.enabled = active
+	F.draw_btn(x, y, w, h, selected and C.CARD_SEL or C.CARD, selected and C.BORDER_SEL or C.BORDER,
+		label, active and C.TEXT or C.MUTED, ST.f_bold, fs, 3)
+end
+
+function F.draw_plus(view, x, y, w, s)
+	if not view then return y end
+	local fs, bh = math.floor(10 * s), math.floor(19 * s)
+	local mx, my = Input.GetCursorPos()
+	local hover = nil
+	Render.Text(ST.f_bold, math.floor(11 * s), "1x6 Plus", Vec2(x, y + math.floor(3*s)), C.CYAN)
+	for slot = 1, 4 do
+		F.plus_btn(view, slot, K.SKILL_TAG[slot], view.all[slot] ~= nil, view.slot == slot,
+			x + math.floor((65 + (slot-1)*32)*s), y, math.floor(28*s), bh, fs)
+	end
+	if view.index then
+		F.plus_btn(view, 5, "<", view.n > 1, false, x+w-math.floor(96*s), y, bh, bh, fs)
+		F.plus_btn(view, 6, ">", view.n > 1, false, x+w-bh, y, bh, bh, fs)
+		local size = F.text_size(ST.f_bold, fs, view.index)
+		Render.Text(ST.f_bold, fs, view.index, Vec2(x+w-math.floor(48*s + size.x/2), y+math.floor(3*s)), C.TEXT)
+	end
+	local ty = y + bh + math.floor(3*s)
+	y = ty + math.floor(16*s)
+	local count = 0
+	if view.kind == 3 then
+		local cw, rh = math.floor(w/2), math.floor(18*s)
+		for i, row in ipairs(view.rows) do
+			local px, py = x+((i-1)%2)*cw, y+math.floor((i-1)/2)*rh
+			local size = F.text_size(ST.f_bold, fs, row.value)
+			Render.Text(ST.f_reg, fs, row.name, Vec2(px, py), C.TEXT)
+			Render.Text(ST.f_bold, fs, row.value, Vec2(px+cw-size.x-6, py), C.GREEN)
+			if mx >= px and mx < px+cw and my >= py and my < py+rh then hover = row.full end
+		end
+		y = y + math.ceil(#view.rows/2)*rh
+	elseif view.kind then
+		local iw, ih, step = math.floor(29*s), math.floor(21*s), math.floor(33*s)
+		for _, row in ipairs(view.rows) do
+			Render.Text(ST.f_reg, fs, loc.t(row.title), Vec2(x, y+math.floor(4*s)), C.TEXT)
+			for j, it in ipairs(row.icons) do
+				local ix = x + math.floor(80*s) + (j-1)*step
+				local ic = F.item_icon(it)
+				if ic > 0 then
+					Render.Image(ic, Vec2(ix,y), Vec2(iw,ih), C.WHITE, 2, Enum.DrawFlags.RoundCornersAll, UV0, UV1, 0)
+				else
+					Render.Text(ST.f_reg, fs, it.short, Vec2(ix,y+3), C.MUTED)
+				end
+				count = count + 1
+				local r = view.cells[count]
+				if not r then r = {}; view.cells[count] = r end
+				F.set_rect(r, ix, y, iw, ih)
+				r.key = it.k
+				local over = F.in_rect(mx, my, r)
+				if over then hover = it.name end
+				if over or it.owned then Render.Rect(Vec2(ix,y), Vec2(ix+iw,y+ih), over and C.GOLD or C.GREEN, 2, Enum.DrawFlags.RoundCornersAll, 1) end
+			end
+			y = y + ih + math.floor(3*s)
+		end
+	end
+	local caption = hover and F.short_text(hover, 49) or loc.t(PAGE_KEYS[view.kind] or "x6_ma_plus_missing")
+	Render.Text(ST.f_reg, fs, caption, Vec2(x,ty), hover and C.GOLD or C.MUTED)
+	return y + math.floor(5*s)
+end
+
+function F.click_plus(mv, mx, my)
+	local view = mv and mv.plus
+	if not view then return false end
+	for id, r in pairs(view.buttons) do
+		if r.enabled and F.in_rect(mx, my, r) then
+			if id <= 4 then
+				ST.plus_slot, ST.plus_page = id, 1
+				for i, sc in ipairs(mv.ev.scored) do
+					if sc.t.s == id then
+						ST.manual_tal = i
+						ST.plus_slot = nil
+						break
+					end
+				end
+			else
+				ST.plus_page = ((view.idx - 1 + (id == 5 and -1 or 1)) % view.n) + 1
+			end
+			ST.last_sig, ST.next_tick = "", 0
+			return true
+		end
+	end
+	for _, r in ipairs(view.cells) do
+		if F.in_rect(mx, my, r) then
+			local shift = Input.IsKeyDown(Enum.ButtonCode.KEY_LSHIFT, true) or Input.IsKeyDown(Enum.ButtonCode.KEY_RSHIFT, true)
+			F.queue_item(r.key, not shift)
+			return true
+		end
+	end
+	return false
+end
+
 function F.recompute_match()
 	local h = ST.my_hid and DB.heroes[ST.my_hid] or nil
 	if h == nil then
@@ -632,7 +773,10 @@ function F.recompute_match()
 	end
 	local ev = F.eval_hero_talents(h, ST.enemy_hids)
 	if ev == nil then
-		ST.match_view = nil
+		local plus = F.prepare_plus(h, nil)
+		ST.match_view = plus and {
+			hero = h, plus = plus, ev = { scored = {} }, items = {}, counters = {}, dmg = { 0, 0, 0, 0 },
+		} or nil
 		return
 	end
 
@@ -680,6 +824,7 @@ function F.recompute_match()
 		dmg_txt_lang = nil,
 		dmg_txt = "",
 		items = top6,
+		plus = F.prepare_plus(h, ev.scored[sel_idx].t.s),
 		counters = counters,
 	}
 end
@@ -1242,6 +1387,7 @@ function F.draw_match_mode(x, y, w, s)
 	local tal_rows = math.ceil(#mv.ev.scored / 2)
 	cur_y = cur_y + tal_rows * (t_ch + gap) + math.floor(4 * s)
 
+	cur_y = F.draw_plus(mv.plus, x + pad, cur_y, bar_w, s)
 	Render.Text(ST.f_bold, fs11, loc.t("x6_ma_build_hdr"), Vec2(x + pad, cur_y + math.floor(3 * s)), C.GOLD)
 	local buy_w = math.floor(78 * s)
 	local buy_h = math.floor(20 * s)
@@ -1387,6 +1533,7 @@ function M.on_update_ex(now)
 	end
 
 	if my_hid ~= ST.my_hid then
+		ST.plus_slot, ST.plus_page = nil, 1
 		ST.manual_tal = nil
 		ST.pick_preview_hid = nil
 		ST.counter_enemy = nil
@@ -1548,6 +1695,7 @@ function M.on_key(data)
 	if ST.collapsed then return false end
 
 	if ST.mode == "match" then
+		if F.click_plus(ST.match_view, mx, my) then return false end
 		local counter_rects = ST.rects.counter_enemies
 		for i = 1, #counter_rects do
 			local r = counter_rects[i]
@@ -1572,6 +1720,7 @@ function M.on_key(data)
 		local trects = ST.rects.tals
 		for i = 1, #trects do
 			if F.in_rect(mx, my, trects[i]) then
+				ST.plus_slot, ST.plus_page = nil, 1
 				ST.manual_tal = trects[i].idx
 				ST.last_sig = ""
 				ST.next_tick = 0

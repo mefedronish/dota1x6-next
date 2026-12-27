@@ -1,6 +1,6 @@
 {
-  "version": "0.4",
-  "build": 96,
+  "version": "0.5",
+  "build": 6,
   "output": "dist/dota1x6_next.lua",
   "deploy_target": "scripts/dota1x6_next.lua",
   "entry": "main",
@@ -42,6 +42,18 @@
       "path": "src/core/log.lua"
     },
     {
+      "id": "core.umbrella_paths",
+      "path": "src/core/umbrella_paths.lua"
+    },
+    {
+      "id": "core.umbrella_registry",
+      "path": "src/core/umbrella_registry.lua"
+    },
+    {
+      "id": "core.umbrella",
+      "path": "src/core/umbrella.lua"
+    },
+    {
       "id": "core.ctx",
       "path": "src/core/ctx.lua"
     },
@@ -72,6 +84,10 @@
     {
       "id": "ui.theme",
       "path": "src/ui/theme.lua"
+    },
+    {
+      "id": "ui.update_banner",
+      "path": "src/ui/update_banner.lua"
     },
     {
       "id": "ui.hud_toggles",
@@ -142,6 +158,10 @@
       "path": "src/features/meta_db.lua"
     },
     {
+      "id": "features.plus_db",
+      "path": "src/features/plus_db.lua"
+    },
+    {
       "id": "features.meta_advisor",
       "path": "src/features/meta_advisor.lua"
     },
@@ -156,6 +176,14 @@
     {
       "id": "heroes.arc_warden_farm",
       "path": "src/heroes/arc_warden_farm.lua"
+    },
+    {
+      "id": "features.pve_combo",
+      "path": "src/features/pve_combo.lua"
+    },
+    {
+      "id": "features.afk_farm",
+      "path": "src/features/afk_farm.lua"
     },
     {
       "id": "features.farm_hud",

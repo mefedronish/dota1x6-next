@@ -1,4 +1,5 @@
 local cfg = use("core.cfg")
+local umbrella = use("core.umbrella")
 local ctx = use("core.ctx")
 local log = use("core.log")
 local orders = use("core.orders")
@@ -75,7 +76,17 @@ local K = {
 		["modifier_" .. ITEM_PFX .. "invisibility_edge_windwalk"] = true,
 		["modifier_" .. ITEM_PFX .. "silver_edge_windwalk"] = true,
 		["modifier_" .. ITEM_PFX .. "glimmer_cape_fade"] = true,
+		["modifier_" .. ITEM_PFX .. "glimmer_cape_custom_active"] = true,
 		["modifier_" .. ITEM_PFX .. "shadow_amulet_fade"] = true,
+		[ITEM_PFX .. "invis_sword_custom_surge"] = true,
+		[ITEM_PFX .. "silver_edge_custom_surge"] = true,
+		[ITEM_PFX .. "silver_edge_custom_blur"] = true,
+		modifier_invoker_ghost_walk_custom = true,
+		modifier_slark_shadow_dance_custom = true,
+		modifier_sniper_headshot_custom_invis = true,
+		modifier_hoodwink_bushwhack_custom_legendary_invis = true,
+		modifier_sandking_sand_storm_custom_fade = true,
+		modifier_furion_innate_custom_tree = true,
 		modifier_nyx_assassin_vendetta_custom = true,
 		modifier_phantom_assassin_phantom_blur = true,
 		modifier_templar_assassin_meld_custom_buff = true,
@@ -84,7 +95,6 @@ local K = {
 
 local ST = {
 	units = {},
-	vanilla_pt_w = nil,
 }
 
 local function reset_unit_state(u)
@@ -222,11 +232,7 @@ local function find_treads(u, unit, now, force)
 end
 
 local function vanilla_switcher_on(u)
-	if u.kind ~= "vanilla" then return false end
-	if ST.vanilla_pt_w == nil then
-		ST.vanilla_pt_w = Menu.Find("General", "Main", "Items Manager", "General", "General", "PT Switcher") or false
-	end
-	return ST.vanilla_pt_w ~= false and ST.vanilla_pt_w:Get() == true
+	return u.kind == "vanilla" and umbrella.pt
 end
 
 local function read_real_stat(u, unit, pt)
@@ -609,7 +615,6 @@ end
 
 function M.on_game_end()
 	ST.units = {}
-	ST.vanilla_pt_w = nil
 end
 
 return M

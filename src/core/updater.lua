@@ -23,6 +23,8 @@ local LATEST_DL_URL = "https://github.com/" .. REPO .. "/releases/latest/downloa
 local LOCAL_VER = tostring(use("core.ver") or "0.4.61"):gsub("^v", "")
 local STORE_NS = "meta_db_override"
 local GIVE_UP_SEC = 60
+local AUTO_CHECK_DELAY_SEC = 3.0
+local AUTO_CHECK_INTERVAL_SEC = 1800
 
 local ST = {
 	script_labels = {},
@@ -36,6 +38,11 @@ local ST = {
 	reload_at = 0,
 	reinstall_until = 0,
 	script_path = nil,
+	available_ver = nil,
+	banner_status = nil,
+	auto_checking = false,
+	auto_check_since = 0,
+	next_auto_check = 0,
 }
 
 local function is_ru()
@@ -48,9 +55,12 @@ local function set_label(w, text)
 	end
 end
 
-local function set_script_status(text)
+local function set_script_status(text, silent_banner)
 	for i = 1, #ST.script_labels do
 		set_label(ST.script_labels[i], text)
+	end
+	if not silent_banner and (ST.available_ver ~= nil or ST.script_busy or ST.reload_at > 0) then
+		ST.banner_status = text
 	end
 end
 
@@ -224,6 +234,22 @@ local function format_meta_status()
 	return "Meta DB: " .. dt .. " (" .. cnt .. ")"
 end
 
+local function process_mirror_res(res, validate_fn, idx)
+	local code = res and tonumber(res.code) or 0
+	local raw = res and res.response or nil
+	if res == nil or code ~= 200 or type(raw) ~= "string" then
+		local emsg = res and tostring(res.error_message or "") or ""
+		return false, nil, nil, "HTTP " .. tostring(code) .. (emsg ~= "" and (": " .. emsg) or "")
+	end
+	local body = raw:gsub("^\239\187\191", "")
+	local val, verr = validate_fn(body)
+	if val == nil then
+		return false, nil, nil, tostring(verr or "validation failed")
+	end
+	store.write_int(STORE_NS, "mirror", idx)
+	return true, body, val, nil
+end
+
 local function fetch_with_mirrors(rel_path, tag, timeout_s, start_idx, validate_fn, on_done)
 	local total = #RAW_MIRRORS
 	if total == 0 then
@@ -242,29 +268,18 @@ local function fetch_with_mirrors(rel_path, tag, timeout_s, start_idx, validate_
 		local idx = ((start - 1 + k) % total) + 1
 		local url = string.format(RAW_MIRRORS[idx], rel_path)
 		local ok_req = HTTP.Request("GET", url, { timeout = timeout_s }, function(res)
-			local cb_ok, cb_err = pcall(function()
-				local code = res and tonumber(res.code) or 0
-				local raw = res and res.response or nil
-				if res == nil or code ~= 200 or type(raw) ~= "string" then
-					local emsg = res and tostring(res.error_message or "") or ""
-					last_err = "HTTP " .. tostring(code) .. (emsg ~= "" and (": " .. emsg) or "")
-					attempt(k + 1)
-					return
-				end
-				local body = raw:gsub("^\239\187\191", "")
-				local val, verr = validate_fn(body)
-				if val == nil then
-					last_err = tostring(verr or "validation failed")
-					attempt(k + 1)
-					return
-				end
-				store.write_int(STORE_NS, "mirror", idx)
-				on_done(true, body, val, nil)
-			end)
+			local cb_ok, ok_val, body, val, err = pcall(process_mirror_res, res, validate_fn, idx)
 			if not cb_ok then
-				last_err = tostring(cb_err)
+				last_err = tostring(ok_val)
 				attempt(k + 1)
+				return
 			end
+			if not ok_val then
+				last_err = err
+				attempt(k + 1)
+				return
+			end
+			on_done(true, body, val, nil)
 		end, tag)
 		if ok_req == false then
 			last_err = "send failed"
@@ -297,13 +312,41 @@ function M.init()
 			end
 		end
 	end
+	ST.next_auto_check = os.clock() + AUTO_CHECK_DELAY_SEC
+end
+
+function M.check_silent()
+	if ST.auto_checking or ST.script_busy or ST.reload_at > 0 then return end
+	if not HTTP or type(HTTP.Request) ~= "function" then return end
+	ST.auto_checking = true
+	ST.auto_check_since = os.clock()
+	fetch_with_mirrors(MANIFEST_PATH, "x6_upd_auto", 15, 1, parse_manifest_ver, function(ok, _body, remote_ver, _err)
+		ST.auto_checking = false
+		ST.auto_check_since = 0
+		if not ok or remote_ver == nil or ST.reload_at > 0 then return end
+		if cmp_ver(remote_ver, LOCAL_VER) > 0 then
+			if ST.available_ver ~= remote_ver then
+				ST.available_ver = remote_ver
+				ST.banner_status = nil
+				set_script_status((is_ru() and "Доступно обновление: v" or "Update available: v") .. remote_ver, true)
+				log.info("update available", { local_ver = LOCAL_VER, remote_ver = remote_ver })
+			end
+		else
+			ST.available_ver = nil
+			ST.banner_status = nil
+		end
+	end)
+end
+
+function M.get_update_info()
+	return ST.available_ver, ST.script_busy, ST.reload_at > 0, ST.banner_status
 end
 
 function M.tick()
-	if ST.reload_at == 0 and not ST.script_busy and not ST.meta_busy then
+	local t = os.clock()
+	if ST.reload_at == 0 and not ST.script_busy and not ST.meta_busy and not ST.auto_checking and (ST.next_auto_check == 0 or t < ST.next_auto_check) then
 		return
 	end
-	local t = os.clock()
 	if ST.reload_at > 0 and t >= ST.reload_at then
 		ST.reload_at = 0
 		if Engine and type(Engine.ReloadScriptSystem) == "function" then
@@ -323,6 +366,14 @@ function M.tick()
 		ST.meta_busy_since = 0
 		set_meta_status(is_ru() and "Таймаут запроса (повтори)" or "Request timeout (retry)")
 		log.info("meta db update timeout watchdog reset")
+	end
+	if ST.auto_checking and ST.auto_check_since > 0 and (t - ST.auto_check_since) >= GIVE_UP_SEC then
+		ST.auto_checking = false
+		ST.auto_check_since = 0
+	end
+	if ST.next_auto_check > 0 and t >= ST.next_auto_check and not ST.auto_checking and not ST.script_busy and ST.reload_at == 0 then
+		ST.next_auto_check = t + AUTO_CHECK_INTERVAL_SEC
+		M.check_silent()
 	end
 end
 
@@ -372,102 +423,114 @@ function M.update_meta_db()
 	end)
 end
 
+local function process_download_res(res, target_ver, url, is_fallback)
+	local code = res and tonumber(res.code) or 0
+	local body = res and res.response or nil
+	if code ~= 200 and not is_fallback then
+		return "fallback"
+	end
+	ST.script_busy = false
+	ST.script_busy_since = 0
+	if res == nil or code ~= 200 or type(body) ~= "string" then
+		local emsg = res and tostring(res.error_message or "") or ""
+		local msg = (is_ru() and "Ошибка загрузки HTTP " or "Download HTTP error ") .. tostring(code)
+		if emsg ~= "" then msg = msg .. ": " .. emsg end
+		set_script_status(msg)
+		log.info("script update download failed", { code = code, err = emsg, url = url })
+		return "done"
+	end
+	local tail_pos = math.max(1, #body - 250)
+	if #body < 100000 or body:find("Built automatically by tools/build.py", 1, true) == nil or body:find('return use("main")', tail_pos, true) == nil then
+		set_script_status(is_ru() and "Файл обновления повреждён" or "Update file validation failed")
+		log.info("script update validation failed", { len = #body })
+		return "done"
+	end
+	local dl_ver = body:match('__cache%["core%.ver"%]%s*=%s*"v?([^"]+)"')
+	if dl_ver == nil or cmp_ver(dl_ver, target_ver) < 0 then
+		set_script_status(is_ru() and ("Релиз v" .. target_ver .. " ещё не готов (на сервере v" .. tostring(dl_ver or "?") .. ")") or ("Release v" .. target_ver .. " not ready yet (got v" .. tostring(dl_ver or "?") .. ")"))
+		log.info("script update version mismatch", { want = target_ver, got = tostring(dl_ver or "nil"), url = url })
+		return "done"
+	end
+	if type(load) == "function" then
+		local fn, serr = load(body, "x6_script_upd", "t")
+		if fn == nil then
+			set_script_status((is_ru() and "Ошибка синтаксиса: " or "Syntax error: ") .. tostring(serr))
+			log.info("script update syntax failed", { err = tostring(serr) })
+			return "done"
+		end
+	end
+	if type(io) ~= "table" or type(io.open) ~= "function" then
+		set_script_status(is_ru() and "Запись файлов недоступна (io.open)" or "File write unavailable (io.open)")
+		log.info("script update io unavailable")
+		return "done"
+	end
+	return "write", body, dl_ver
+end
+
+local function install_downloaded_body(res, target_ver, url, is_fallback)
+	local st, body, dl_ver = process_download_res(res, target_ver, url, is_fallback)
+	if st ~= "write" then return st end
+	local path = resolve_script_path()
+	if path == nil then
+		log.info("script update path unresolved", { version = LOCAL_VER })
+		set_script_status(is_ru() and "Папка Umbrella недоступна" or "Cheat directory unavailable")
+		return "done"
+	end
+	local current = read_file(path)
+	local old_ver = current and current:match('__cache%["core%.ver"%]%s*=%s*"v?([^"]+)"')
+	if old_ver ~= LOCAL_VER or not current:find("Built automatically by tools/build.py", 1, true) then
+		set_script_status(is_ru() and "Файл изменился, перезагрузите скрипт" or "File changed, reload the script")
+		log.info("script update file mismatch", { version = LOCAL_VER, disk = tostring(old_ver) })
+		return "done"
+	end
+	local tmp = path .. ".tmp"
+	local wok, werr = write_file(tmp, body)
+	if not wok then
+		set_script_status((is_ru() and "Ошибка записи: " or "Write error: ") .. tostring(werr))
+		log.info("script update tmp write failed", { path = tmp, err = tostring(werr) })
+		return "done"
+	end
+	local previous = path .. ".previous"
+	if read_file(tmp) ~= body or not os.rename(path, previous) then
+		os.remove(tmp)
+		set_script_status(is_ru() and "Не удалось подготовить замену" or "Could not stage replacement")
+		log.info("script update staging failed", { version = LOCAL_VER })
+		return "done"
+	end
+	local moved, merr = os.rename(tmp, path)
+	if not moved then
+		local restored = os.rename(previous, path)
+		os.remove(tmp)
+		if not restored then
+			set_script_status(is_ru() and "Восстановите файл из .previous" or "Recover script from .previous")
+		else
+			set_script_status(is_ru() and "Возвращена предыдущая версия" or "Previous version restored")
+		end
+		log.info("script update failed", { restored = restored == true, err = tostring(merr) })
+		return "done"
+	end
+	os.remove(previous)
+	set_script_status((is_ru() and "Обновлено до v" or "Updated to v") .. target_ver .. (is_ru() and " - перезагрузка..." or " - reloading..."))
+	log.info("script updated", { ver = dl_ver, previous = LOCAL_VER, len = #body })
+	ST.meta_busy = false
+	ST.reload_at = os.clock() + 1.0
+	return "done"
+end
+
 local function download_and_install(target_ver, url, is_fallback, seq)
 	set_script_status((is_ru() and "Загрузка v" or "Downloading v") .. target_ver .. "...")
 	local ok_req = HTTP.Request("GET", url, { timeout = 30 }, function(res)
 		if seq ~= ST.script_seq or not ST.script_busy or ST.reload_at > 0 then return end
-		local cb_ok, cb_err = pcall(function()
-			local code = res and tonumber(res.code) or 0
-			local body = res and res.response or nil
-			if code ~= 200 and not is_fallback then
-				download_and_install(target_ver, LATEST_DL_URL, true, seq)
-				return
-			end
-			ST.script_busy = false
-			ST.script_busy_since = 0
-			if res == nil or code ~= 200 or type(body) ~= "string" then
-				local emsg = res and tostring(res.error_message or "") or ""
-				local msg = (is_ru() and "Ошибка загрузки HTTP " or "Download HTTP error ") .. tostring(code)
-				if emsg ~= "" then msg = msg .. ": " .. emsg end
-				set_script_status(msg)
-				log.info("script update download failed", { code = code, err = emsg, url = url })
-				return
-			end
-			local tail_pos = math.max(1, #body - 250)
-			if #body < 100000 or body:find("Built automatically by tools/build.py", 1, true) == nil or body:find('return use("main")', tail_pos, true) == nil then
-				set_script_status(is_ru() and "Файл обновления повреждён" or "Update file validation failed")
-				log.info("script update validation failed", { len = #body })
-				return
-			end
-			local dl_ver = body:match('__cache%["core%.ver"%]%s*=%s*"v?([^"]+)"')
-			if dl_ver == nil or cmp_ver(dl_ver, target_ver) < 0 then
-				set_script_status(is_ru() and ("Релиз v" .. target_ver .. " ещё не готов (на сервере v" .. tostring(dl_ver or "?") .. ")") or ("Release v" .. target_ver .. " not ready yet (got v" .. tostring(dl_ver or "?") .. ")"))
-				log.info("script update version mismatch", { want = target_ver, got = tostring(dl_ver or "nil"), url = url })
-				return
-			end
-			if type(load) == "function" then
-				local fn, serr = load(body, "x6_script_upd", "t")
-				if fn == nil then
-					set_script_status((is_ru() and "Ошибка синтаксиса: " or "Syntax error: ") .. tostring(serr))
-					log.info("script update syntax failed", { err = tostring(serr) })
-					return
-				end
-			end
-			if type(io) ~= "table" or type(io.open) ~= "function" then
-				set_script_status(is_ru() and "Запись файлов недоступна (io.open)" or "File write unavailable (io.open)")
-				log.info("script update io unavailable")
-				return
-			end
-			local path = resolve_script_path()
-			if path == nil then
-				log.info("script update path unresolved", { version = LOCAL_VER })
-				set_script_status(is_ru() and "Папка Umbrella недоступна" or "Cheat directory unavailable")
-				return
-			end
-			local current = read_file(path)
-			local old_ver = current and current:match('__cache%["core%.ver"%]%s*=%s*"v?([^"]+)"')
-			if old_ver ~= LOCAL_VER or not current:find("Built automatically by tools/build.py", 1, true) then
-				set_script_status(is_ru() and "Файл изменился, перезагрузите скрипт" or "File changed, reload the script")
-				log.info("script update file mismatch", { version = LOCAL_VER, disk = tostring(old_ver) })
-				return
-			end
-			local tmp = path .. ".tmp"
-			local wok, werr = write_file(tmp, body)
-			if not wok then
-				set_script_status((is_ru() and "Ошибка записи: " or "Write error: ") .. tostring(werr))
-				log.info("script update tmp write failed", { path = tmp, err = tostring(werr) })
-				return
-			end
-			local previous = path .. ".previous"
-			if read_file(tmp) ~= body or not os.rename(path, previous) then
-				os.remove(tmp)
-				set_script_status(is_ru() and "Не удалось подготовить замену" or "Could not stage replacement")
-				log.info("script update staging failed", { version = LOCAL_VER })
-				return
-			end
-			local moved, merr = os.rename(tmp, path)
-			if not moved then
-				local restored = os.rename(previous, path)
-				os.remove(tmp)
-				if not restored then
-					set_script_status(is_ru() and "Восстановите файл из .previous" or "Recover script from .previous")
-				else
-					set_script_status(is_ru() and "Возвращена предыдущая версия" or "Previous version restored")
-				end
-				log.info("script update failed", { restored = restored == true, err = tostring(merr) })
-				return
-			end
-			os.remove(previous)
-			set_script_status((is_ru() and "Обновлено до v" or "Updated to v") .. target_ver .. (is_ru() and " - перезагрузка..." or " - reloading..."))
-			log.info("script updated", { ver = dl_ver, previous = LOCAL_VER, len = #body })
-			ST.meta_busy = false
-			ST.reload_at = os.clock() + 1.0
-		end)
+		local cb_ok, cb_res = pcall(install_downloaded_body, res, target_ver, url, is_fallback)
 		if not cb_ok then
 			ST.script_busy = false
 			ST.script_busy_since = 0
-			set_script_status((is_ru() and "Ошибка: " or "Error: ") .. tostring(cb_err))
-			log.info("script update callback error", { err = tostring(cb_err) })
+			set_script_status((is_ru() and "Ошибка: " or "Error: ") .. tostring(cb_res))
+			log.info("script update callback error", { err = tostring(cb_res) })
+			return
+		end
+		if cb_res == "fallback" then
+			download_and_install(target_ver, LATEST_DL_URL, true, seq)
 		end
 	end, "x6_upd_script")
 	if ok_req == false then
@@ -502,14 +565,20 @@ function M.check_and_update_script()
 			ST.script_busy = false
 			ST.script_busy_since = 0
 			ST.reinstall_until = 0
+			ST.available_ver = nil
+			ST.banner_status = nil
 			set_script_status((is_ru() and "Локальная версия новее: v" or "Local version is newer: v") .. LOCAL_VER)
 			return
 		end
 		if cmp > 0 then
 			ST.reinstall_until = 0
+			ST.available_ver = remote_ver
+			ST.banner_status = nil
 			download_and_install(remote_ver, RELEASE_DL_FMT:format(remote_ver), false, seq)
 			return
 		end
+		ST.available_ver = nil
+		ST.banner_status = nil
 		local now_t = os.clock()
 		if ST.reinstall_until > now_t then
 			ST.reinstall_until = 0
@@ -525,6 +594,25 @@ function M.check_and_update_script()
 			set_script_status("Up to date (v" .. LOCAL_VER .. ") - click again to reinstall")
 		end
 	end)
+end
+
+function M.install_update()
+	if ST.script_busy or ST.reload_at > 0 then return end
+	if ST.available_ver == nil then
+		M.check_and_update_script()
+		return
+	end
+	if not HTTP or type(HTTP.Request) ~= "function" then
+		set_script_status(is_ru() and "HTTP API недоступен" or "HTTP API unavailable")
+		return
+	end
+	ST.script_busy = true
+	ST.script_seq = ST.script_seq + 1
+	local seq = ST.script_seq
+	ST.script_busy_since = os.clock()
+	ST.reinstall_until = 0
+	ST.banner_status = nil
+	download_and_install(ST.available_ver, RELEASE_DL_FMT:format(ST.available_ver), false, seq)
 end
 
 return M

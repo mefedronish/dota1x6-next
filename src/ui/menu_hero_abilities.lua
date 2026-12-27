@@ -379,6 +379,9 @@ local HERO_ABILITIES = {
 			nevermore_frenzy_custom = "f",
 			custom_nevermore_requiem = "r",
 		},
+		legendaries = {
+			{ ab = "custom_nevermore_dark_lord", key = "x6_sf_dark_lord", field = "use_dark_lord", def = true },
+		},
 	},
 	morphling = {
 		items = {
@@ -703,6 +706,7 @@ local HERO_ABILITIES = {
 		legendaries = {
 			{ ab = "jakiro_liquid_fire_custom_legendary", key = "x6_jk_e_leg", field = "use_e_leg", def = true },
 		},
+		extra_managed = { "jakiro_innate_custom" },
 	},
 	centaur = {
 		items = {

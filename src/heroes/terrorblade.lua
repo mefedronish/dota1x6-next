@@ -1,5 +1,7 @@
 local cfg = use("core.cfg")
+local ctx_mod = use("core.ctx")
 local orders = use("core.orders")
+local farm_core = use("core.farm_core")
 local combat = use("heroes.combat_core")
 
 local M = {}
@@ -16,6 +18,7 @@ local K = {
 
 local ST = {
 	target = nil,
+	next_illu_t = 0,
 }
 
 function M.on_update(ctx)
@@ -77,14 +80,43 @@ function M.on_update(ctx)
 			combat.release_target("tb")
 			ST.target = nil
 		end
+		if hcfg.enabled and ctx.now >= ST.next_illu_t then
+			local want_farm = hcfg.illusion_farm
+			local want_hud = cfg.v.overlay.enabled and cfg.v.overlay.farm_hud and (want_farm or not cfg.v.utility.illusion_farm)
+			if want_farm or want_hud then
+				ST.next_illu_t = ctx.now + 0.22
+				local list = farm_core.collect_farm_illusions(ctx)
+				if want_farm and #list > 0 then
+					farm_core.run_summons(me, list, ctx, {
+						key = "tb_illusions",
+						mode = hcfg.illusion_farm_mode or 1,
+						max_dist = hcfg.illusion_farm_range or 3500,
+						tiers = hcfg.illusion_farm_tiers,
+						dodge_stomp = true,
+						pull_low_hp = false,
+					})
+				elseif want_hud then
+					farm_core.update_idle_summary("tb_illusions", list, ctx.now, hcfg.illusion_farm_mode or 1)
+				end
+			end
+		end
 		return
 	end
 
 	combat.mark_combo_active(now)
-	if combat.is_unit_busy(me) then return end
-
 	local target = combat.acquire_target(me, ctx, hcfg, "tb")
 	ST.target = target
+	if now >= ST.next_illu_t and ctx.me_player ~= nil then
+		ST.next_illu_t = now + 0.22
+		local list = farm_core.collect_farm_illusions(ctx)
+		farm_core.on_combo_active("tb_illusions", list, now)
+		if target ~= nil and hcfg.micro_illusions then
+			for i = 1, #list do
+				orders.attack(ctx.me_player, list[i], target, orders.PRIO.COMBO, 0.12, 0.20, false, "x6_tb_illu")
+			end
+		end
+	end
+	if combat.is_unit_busy(me) then return end
 	if target == nil then return end
 
 	if combat.use_items(me, target, ctx, hcfg, {
@@ -185,6 +217,14 @@ function M.on_update(ctx)
 	combat.orbwalk(me, target, ctx, hcfg)
 end
 
+function M.on_order(data)
+	if data ~= nil and data.identifier ~= nil and data.identifier ~= "" then return true end
+	if data ~= nil and data.npc ~= nil and NPC.IsIllusion(data.npc) and ctx_mod.me ~= nil and Entity.IsSameTeam(data.npc, ctx_mod.me) then
+		farm_core.pause_unit(data.npc, ctx_mod.now + 2.5)
+	end
+	return true
+end
+
 function M.on_draw(ctx)
 	if not ctx.in_game or ST.target == nil then return end
 	local hcfg = cfg.v.heroes.terrorblade
@@ -195,6 +235,7 @@ end
 function M.on_deactivate()
 	combat.release_target("tb")
 	ST.target = nil
+	ST.next_illu_t = 0
 end
 
 function M.on_game_end()

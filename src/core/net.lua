@@ -30,17 +30,19 @@ local SYNC_BODY_JS = [=[
 		if (!ginfo && !safeGet("custom_pick", "game_mode") && !safeGet("players_heroes", "0"))
 			throw Error("tables not ready");
 		var G = (typeof GameUI !== "undefined" && GameUI.CustomUIConfig) ? GameUI.CustomUIConfig() : root;
-		if (!G._x6s5) {
-			G._x6s5 = {
+		if (!G._x6s6) {
+			G._x6s6 = {
 				pstats: {},
 				kunkka: null,
 				tooltip: {},
 				heroes: {},
 				choise: null,
+				wave: null,
+				necro: null,
 				seq: 0
 			};
 		}
-		var S = G._x6s5;
+		var S = G._x6s6;
 		var hooks = root._x6_event_hooks;
 		if (!hooks || hooks.state !== S) {
 			hooks = {state: S};
@@ -51,7 +53,7 @@ local SYNC_BODY_JS = [=[
 			if (hooks[ev]) return;
 			try {
 				sub.call(GameEvents, ev, function(d) {
-					if (G._x6s5 === S && S.panel === root) fn(d);
+					if (G._x6s6 === S && S.panel === root) fn(d);
 				});
 				hooks[ev] = true;
 			} catch (e) {}
@@ -60,7 +62,7 @@ local SYNC_BODY_JS = [=[
 			var sub = GameEvents.Subscribe_custom || GameEvents.Subscribe;
 			if (sub) {
 				subEv(sub, "update_player_stats", function(d) {
-					var St = G._x6s5;
+					var St = G._x6s6;
 					if (!St || !d || d.id === undefined) return;
 					St.pstats[String(d.id)] = {
 						id: d.id,
@@ -72,7 +74,7 @@ local SYNC_BODY_JS = [=[
 					};
 				});
 				subEv(sub, "UpdateKunkkaPanel", function(d) {
-					var St = G._x6s5;
+					var St = G._x6s6;
 					if (!St || !d) return;
 					St.seq++;
 					St.kunkka = {
@@ -84,7 +86,7 @@ local SYNC_BODY_JS = [=[
 					};
 				});
 				subEv(sub, "stats_tooltip_data", function(d) {
-					var St = G._x6s5;
+					var St = G._x6s6;
 					if (!St || !d) return;
 					St.seq++;
 					St.tooltip[String(d.request || 0)] = {
@@ -105,7 +107,7 @@ local SYNC_BODY_JS = [=[
 					};
 				});
 				subEv(sub, "mm_1x6_player_heroes", function(d) {
-					var St = G._x6s5;
+					var St = G._x6s6;
 					if (!St || !d) return;
 					var acc = String(d.account || "");
 					if (!acc) return;
@@ -136,7 +138,7 @@ local SYNC_BODY_JS = [=[
 					}
 				});
 				subEv(sub, "show_choise", function(d) {
-					var St = G._x6s5;
+					var St = G._x6s6;
 					if (!St || !d) return;
 					St.seq++;
 					var arr = [];
@@ -149,13 +151,44 @@ local SYNC_BODY_JS = [=[
 					St.choise = { rarity: d.rarity || "", after_legen: d.after_legen || 0, refresh: d.refresh || 0, choise: arr, seq: St.seq };
 				});
 				subEv(sub, "end_choise", function() {
-					var St = G._x6s5;
+					var St = G._x6s6;
 					if (!St) return;
 					St.seq++;
 					St.choise = null;
 				});
+				subEv(sub, "timer_progress", function(d) {
+					var St = G._x6s6;
+					if (!St || !d) return;
+					var w = St.wave;
+					if (!w) { w = {}; St.wave = w; }
+					if (d.time !== undefined) w.time = Number(d.time);
+					if (d.max !== undefined) w.max = Number(d.max);
+					if (d.units !== undefined) w.units = Number(d.units);
+					if (d.units_max !== undefined) w.units_max = Number(d.units_max);
+					if (d.mode !== undefined) w.mode = String(d.mode);
+					if (d.stage !== undefined) w.stage = Number(d.stage);
+					if (d.name !== undefined) w.name = String(d.name);
+					if (d.number !== undefined) w.number = Number(d.number);
+					if (d.started !== undefined) w.started = Number(d.started);
+					w.gt = (typeof Game !== "undefined" && Game.GetGameTime) ? Game.GetGameTime() : 0;
+				});
+				subEv(sub, "NecroWave_think", function(d) {
+					var St = G._x6s6;
+					if (!St || !d) return;
+					St.necro = {
+						time: Number(d.time || 0),
+						max: Number(d.max || 0),
+						gt: (typeof Game !== "undefined" && Game.GetGameTime) ? Game.GetGameTime() : 0
+					};
+				});
+				subEv(sub, "NecroWave_hide", function() {
+					var St = G._x6s6;
+					if (!St) return;
+					St.necro = null;
+				});
 				hooks.ready = hooks.update_player_stats && hooks.UpdateKunkkaPanel && hooks.stats_tooltip_data &&
-					hooks.mm_1x6_player_heroes && hooks.show_choise && hooks.end_choise;
+					hooks.mm_1x6_player_heroes && hooks.show_choise && hooks.end_choise &&
+					hooks.timer_progress && hooks.NecroWave_think && hooks.NecroWave_hide;
 			}
 		}
 		function safeGet(tbl, key) {
@@ -270,6 +303,8 @@ local SYNC_BODY_JS = [=[
 		};
 		if (S.kunkka) payload.kunkka = S.kunkka;
 		if (S.choise) payload.choise = S.choise;
+		if (S.wave) payload.wave = S.wave;
+		if (S.necro) payload.necro = S.necro;
 		if (!inMatch) {
 			var cpick = {};
 			var cpKeys = ["pick_state", "banned_heroes", "game_mode", "hero_list_extra", "active_player", "player_lobby", "player_list", "lp_offers"];
@@ -295,7 +330,7 @@ local SYNC_BODY_JS = [=[
 local SYNC_MATCH_JS = "(function(units){var inMatch = true;\n" .. SYNC_BODY_JS
 local SYNC_PICK_JS = "(function(units){var inMatch = false;\n" .. SYNC_BODY_JS .. ");"
 local SYNC_DEFAULT_JS = SYNC_MATCH_JS .. ");"
-local RESET_JS = "(function(){var G=(typeof GameUI!=='undefined'&&GameUI.CustomUIConfig)?GameUI.CustomUIConfig():$.GetContextPanel();if(G&&G._x6s5){G._x6s5.pstats={};G._x6s5.kunkka=null;G._x6s5.choise=null;G._x6s5.tooltip={};G._x6s5.heroes={};}})();"
+local RESET_JS = "(function(){var G=(typeof GameUI!=='undefined'&&GameUI.CustomUIConfig)?GameUI.CustomUIConfig():$.GetContextPanel();if(G&&G._x6s6){G._x6s6.pstats={};G._x6s6.kunkka=null;G._x6s6.choise=null;G._x6s6.tooltip={};G._x6s6.heroes={};G._x6s6.wave=null;G._x6s6.necro=null;}})();"
 
 local M = {
 	data = {
@@ -316,6 +351,8 @@ local M = {
 		tooltip = {},
 		player_heroes = {},
 		choise = nil,
+		wave = nil,
+		necro = nil,
 	},
 	version = 0,
 }
@@ -492,8 +529,18 @@ local function apply_decoded(decoded, is_full)
 	end
 	if is_full then
 		d.choise = type(decoded.choise) == "table" and decoded.choise or nil
-	elseif decoded.choise ~= nil then
-		d.choise = type(decoded.choise) == "table" and decoded.choise or nil
+		d.wave = type(decoded.wave) == "table" and decoded.wave or nil
+		d.necro = type(decoded.necro) == "table" and decoded.necro or nil
+	else
+		if decoded.choise ~= nil then
+			d.choise = type(decoded.choise) == "table" and decoded.choise or nil
+		end
+		if decoded.wave ~= nil then
+			d.wave = type(decoded.wave) == "table" and decoded.wave or nil
+		end
+		if decoded.necro ~= nil then
+			d.necro = type(decoded.necro) == "table" and decoded.necro or nil
+		end
 	end
 	M.version = M.version + 1
 
@@ -623,6 +670,8 @@ function M.reset()
 	M.data.tooltip = {}
 	M.data.player_heroes = {}
 	M.data.choise = nil
+	M.data.wave = nil
+	M.data.necro = nil
 	M.version = 0
 	last_raw = ""
 	last_in_match = nil

@@ -1027,11 +1027,10 @@ M.TALENT_FAST = {
 }
 
 M.TOOLS_ITEM = {
-	lotus_orb = { cat = "dispel", cost = 12, cast = "self_or_no", dispel = true, auto_dispel = true, win = 1.20, mute_dis = true },
+	lotus_orb = { cat = "reflect", cost = 12, cast = "self_or_no", reflect = true, dispel = true, auto_dispel = true, win = 1.20, mute_dis = true },
 	flicker = { cat = "blink", cost = 15, cast = "no_target", blink = true, dispel = true, auto_dispel = true, disjoint = true, aoe = true, linear = true, win = 0.22, aoe_win = 0.55, root_dis = true, mute_dis = true },
 	pogo_stick = { cat = "blink", cost = 16, cast = "no_target", dash = true, fwd_dash = true, aoe = true, linear = true, win = 0.24, aoe_win = 0.55, root_dis = true, mute_dis = true },
 	force_boots = { cat = "blink", cost = 17, cast = "no_target", dash = true, fwd_dash = true, dispel = true, auto_dispel = true, aoe = true, linear = true, win = 0.24, aoe_win = 0.55, root_dis = true, mute_dis = true },
-	falcon_blade = { cat = "blink", cost = 18, cast = "point", dash = true, disjoint = true, aoe = true, linear = true, win = 0.26, aoe_win = 0.40, root_dis = true, mute_dis = true },
 	manta = { cat = "invuln", cost = 20, cast = "no_target", disjoint = true, invul = true, dispel = true, auto_dispel = true, aoe = true, linear = true, win = 0.09, iframe_dur = 0.10, disjoint_win = 0.28, mute_dis = true },
 	outworld_staff = { cat = "invuln", cost = 22, cast = "no_target", invul = true, disjoint = true, aoe = true, linear = true, win = 0.28, mute_dis = true },
 	force_staff = { cat = "blink", cost = 24, cast = "self_target", dash = true, fwd_dash = true, push = true, aoe = true, linear = true, win = 0.24, aoe_win = 0.55, mute_dis = true },
@@ -1045,7 +1044,7 @@ M.TOOLS_ITEM = {
 	disperser = { cat = "dispel", cost = 38, cast = "self_target", dispel = true, auto_dispel = true, win = 0.22, mute_dis = true },
 	alchemist_gold_skadi = { cat = "dispel", cost = 36, cast = "self_target", dispel = true, auto_dispel = true, win = 0.22, mute_dis = true },
 	guardian_greaves = { cat = "dispel", cost = 30, cast = "no_target", dispel = true, auto_dispel = true, win = 0.22, mute_dis = true },
-	alchemist_gold_shiva = { cat = "dispel", cost = 40, cast = "no_target", dispel = true, auto_dispel = true, win = 0.25, mute_dis = true },
+	alchemist_gold_shiva = { cat = "dispel", cost = 40, cast = "no_target", reflect = true, dispel = true, auto_dispel = true, win = 0.65, mute_dis = true },
 	cyclone = { cat = "banish", cost = 32, cast = "self_target", invul = true, disjoint = true, dispel = true, aoe = true, linear = true, win = 0.35, mute_dis = true },
 	wind_waker = { cat = "banish", cost = 34, cast = "self_target", invul = true, disjoint = true, dispel = true, aoe = true, linear = true, win = 0.35, mute_dis = true },
 	minotaur_horn = { cat = "bkb", cost = 42, cast = "no_target", bkb = true, dispel = true, aoe = true, linear = true, win = 0.35, mute_dis = true },
@@ -1070,10 +1069,12 @@ M.TOOLS_SPELL = {
 	ogre_magi_shield = { cat = "dispel", cost = 19, cast = "no_target", dispel = true, auto_dispel = true, dmg = true, win = 0.25, sil_dis = true },
 	leshrac_nihilism = { cat = "dispel", cost = 20, cast = "no_target", dispel = true, auto_dispel = true, phys = true, win = 0.28, sil_dis = true },
 	arc_warden_magnetic_field_custom_legendary = { cat = "blink", cost = 20, cast = "auto", blink = true, invul = true, disjoint = true, aoe = true, linear = true, win = 0.24, aoe_win = 0.55, root_dis = true, sil_dis = true },
+	razor_unstable_current = { cat = "blink", cost = 20, cast = "point", dash = true, aoe = true, linear = true, win = 0.28, aoe_win = 0.55, sil_dis = true },
 	drow_ranger_wave_of_silence_custom_blink = { cat = "blink", cost = 21, cast = "point", blink = true, aoe = true, linear = true, win = 0.32, aoe_win = 0.55, root_dis = true, sil_dis = true },
 	zuus_heavenly_jump = { cat = "blink", cost = 22, cast = "auto", dash = true, fwd_dash = true, aoe = true, linear = true, win = 0.24, aoe_win = 0.55, root_dis = true, sil_dis = true },
 	slark_pounce = { cat = "blink", cost = 23, cast = "auto", dash = true, fwd_dash = true, aoe = true, linear = true, win = 0.24, aoe_win = 0.55, root_dis = true, sil_dis = true },
 	void_spirit_dissimilate = { cat = "invuln", cost = 24, cast = "no_target", invul = true, disjoint = true, aoe = true, linear = true, win = 0.28, root_dis = true, sil_dis = true },
+	monkey_king_innate = { cat = "invuln", cost = 18, cast = "self_or_no", invul = true, disjoint = true, aoe = true, linear = true, win = 0.28, root_dis = true, sil_dis = true },
 	morphling_waveform = { cat = "blink", cost = 25, cast = "point", invul = true, disjoint = true, blink = true, aoe = true, linear = true, win = 0.32, aoe_win = 0.55, root_dis = true, sil_dis = true },
 	sandking_burrowstrike = { cat = "blink", cost = 26, cast = "point", blink = true, aoe = true, linear = true, win = 0.32, aoe_win = 0.55, root_dis = true, sil_dis = true },
 	void_spirit_astral_step = { cat = "blink", cost = 27, cast = "point", blink = true, aoe = true, linear = true, win = 0.32, aoe_win = 0.55, root_dis = true, sil_dis = true },
@@ -1089,6 +1090,67 @@ M.TOOLS_SPELL = {
 	witch_doctor_voodoo_switcheroo = { cat = "invuln", cost = 54, cast = "self_target", invul = true, disjoint = true, aoe = true, linear = true, win = 0.24, sil_dis = true },
 	abaddon_borrowed_time = { cat = "invuln", cost = 60, cast = "no_target", dispel = true, strong_dispel = true, dmg = true, win = 0.28, sil_dis = false, usable_stunned = true },
 	troll_warlord_battle_trance = { cat = "dispel", cost = 62, cast = "no_target", dispel = true, win = 0.24, sil_dis = true, usable_stunned = false },
+}
+
+M.ANTI_INIT_ITEMS = {
+	sheepstick = { prio = 100, cast = "target", pierces_bkb = false, linken = true },
+	abyssal_blade = { prio = 95, cast = "target", pierces_bkb = true, linken = true },
+	cyclone = { prio = 85, cast = "target", pierces_bkb = false, linken = true },
+	wind_waker = { prio = 84, cast = "target", pierces_bkb = false, linken = true },
+	bloodthorn = { prio = 72, cast = "target", pierces_bkb = false, linken = true },
+	orchid = { prio = 70, cast = "target", pierces_bkb = false, linken = true },
+}
+
+M.ANTI_INIT_SPELLS = {
+	axe_berserkers_call = { prio = 96, cast = "no_target", radius = 300, pierces_bkb = true, linken = false },
+	ogre_magi_fireblast = { prio = 92, cast = "target", pierces_bkb = false, linken = true },
+	ogre_magi_unrefined_fireblast = { prio = 90, cast = "target", pierces_bkb = false, linken = true },
+	enigma_malefice = { prio = 88, cast = "target", pierces_bkb = false, linken = true },
+	crystal_maiden_frostbite = { prio = 86, cast = "target", pierces_bkb = false, linken = true },
+	ember_spirit_searing_chains = { prio = 85, cast = "no_target", radius = 400, pierces_bkb = false, linken = false },
+	marci_grapple = { prio = 84, cast = "target", pierces_bkb = false, linken = true },
+	bane_nightmare = { prio = 80, cast = "target", pierces_bkb = false, linken = true },
+	puck_waning_rift = { prio = 78, cast = "self_pos", radius = 380, pierces_bkb = false, linken = false },
+	night_stalker_crippling_fear = { prio = 76, cast = "no_target", radius = 360, pierces_bkb = false, linken = false },
+	skywrath_mage_ancient_seal = { prio = 74, cast = "target", pierces_bkb = false, linken = true },
+	huskar_inner_fire = { prio = 73, cast = "no_target", radius = 500, pierces_bkb = false, linken = false },
+}
+
+M.BLINK_ITEMS = {
+	blink = true,
+	arcane_blink = true,
+	swift_blink = true,
+	overwhelming_blink = true,
+	fallen_sky = true,
+}
+
+M.BLINK_SPELLS = {
+	antimage_blink = true,
+	queenofpain_blink = true,
+	void_spirit_astral_step = true,
+	phantom_assassin_phantom_strike = true,
+	sandking_burrowstrike = true,
+	puck_ethereal_jaunt = true,
+	ember_spirit_activate_fire_remnant = true,
+	faceless_void_time_walk = true,
+	slark_pounce = true,
+	marci_companion_run = true,
+	primal_beast_onslaught = true,
+	riki_blink_strike = true,
+}
+
+M.INIT_THREAT_ITEMS = {
+	sheepstick = true,
+	abyssal_blade = true,
+	orchid = true,
+	bloodthorn = true,
+	cyclone = true,
+	wind_waker = true,
+	gungir = true,
+	rod_of_atos = true,
+	starforge_seal = true,
+	alchemist_gold_khanda = true,
+	alchemist_gold_shiva = true,
 }
 
 M.CFG = {}

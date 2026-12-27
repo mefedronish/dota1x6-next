@@ -4,7 +4,9 @@ local log = use("core.log")
 local orders = use("core.orders")
 local combat = use("heroes.combat_core")
 
-local M = {}
+local M = {
+	watching_particles = false,
+}
 
 local K = {
 	ITEM_PREFIX = "it" .. "em_",
@@ -38,12 +40,14 @@ local K = {
 	REFLECT_MODS = {
 		modifier_item_lotus_orb_active = true,
 		modifier_item_lotus_orb_custom_reflect = true,
+		modifier_alchemist_gold_shiva_custom_reflect = true,
 		modifier_antimage_counterspell = true,
 		modifier_antimage_counterspell_custom_active = true,
 	},
 	CC_ITEMS = {
 		sheepstick = { is_item = true, cat = "hard", cast = "target", prio = 94, linken = true, pierces_bkb = false, label = "Hex" },
 		abyssal_blade = { is_item = true, cat = "hard", cast = "target", prio = 92, bkb_prio = 115, linken = true, pierces_bkb = true, label = "Abyssal" },
+		meteor_hammer = { is_item = true, cat = "hard", cast = "point", prio = 96, linken = false, pierces_bkb = false, delay = 1.7, delay_key = "max_duration", delay_extra_key = "land_time", delay_extra = 0.5, aoe = 400, label = "Meteor" },
 		starforge_seal = { is_item = true, cat = "hard", cast = "point", prio = 98, linken = false, pierces_bkb = false, delay = 1.5, delay_key = "max_duration", aoe = 400, label = "Starforge" },
 		alchemist_gold_khanda = { is_item = true, cat = "hard", cast = "point", prio = 98, linken = false, pierces_bkb = true, delay = 1.5, delay_key = "max_duration", aoe = 400, label = "Gold Khanda" },
 		alchemist_gold_shiva = { is_item = true, cat = "hard", cast = "no_target", prio = 84, linken = false, pierces_bkb = false, radius = 950, speed = 1000, label = "Gold Shiva" },
@@ -125,6 +129,26 @@ local K = {
 	},
 }
 
+K.FADE_MODS = {
+	["modifier_" .. K.ITEM_PREFIX .. "invisibility_edge_windwalk"] = true,
+	["modifier_" .. K.ITEM_PREFIX .. "silver_edge_windwalk"] = true,
+	["modifier_" .. K.ITEM_PREFIX .. "glimmer_cape_fade"] = true,
+	["modifier_" .. K.ITEM_PREFIX .. "glimmer_cape_custom_active"] = true,
+	["modifier_" .. K.ITEM_PREFIX .. "shadow_amulet_fade"] = true,
+	[K.ITEM_PREFIX .. "invis_sword_custom_surge"] = true,
+	[K.ITEM_PREFIX .. "silver_edge_custom_surge"] = true,
+	[K.ITEM_PREFIX .. "silver_edge_custom_blur"] = true,
+	modifier_invoker_ghost_walk_custom = true,
+	modifier_slark_shadow_dance_custom = true,
+	modifier_sniper_headshot_custom_invis = true,
+	modifier_hoodwink_bushwhack_custom_legendary_invis = true,
+	modifier_sandking_sand_storm_custom_fade = true,
+	modifier_furion_innate_custom_tree = true,
+	modifier_nyx_assassin_vendetta_custom = true,
+	modifier_phantom_assassin_phantom_blur = true,
+	modifier_templar_assassin_meld_custom_buff = true,
+}
+
 K.MOD_SPHERE_BLOCK = K.ITEM_PREFIX .. "sphere_custom_block"
 K.MOD_MIRROR_BLOCK = "modifier_" .. K.ITEM_PREFIX .. "mirror_shield_custom_block"
 K.ITEM_SPHERE = K.ITEM_PREFIX .. "sphere_custom"
@@ -157,11 +181,18 @@ local ST = {
 	recent_banish = {},
 	linken_popped = {},
 	linken_followup = {},
+	wk_reinc = {},
+	wk_alive = {},
+	wk_last_pos = {},
+	watch_pt = {},
+	watch_pt_n = 0,
 	hud = {},
 	hud_count = 0,
 	next_scan_t = 0,
 	next_prune_t = 0,
 	font = nil,
+	txt_sz = {},
+	txt_sz_n = 0,
 }
 
 local F = {}
@@ -195,7 +226,7 @@ end
 
 function F.me_blocked(me)
 	if NPC.IsChannellingAbility(me) then return true end
-	if NPC.HasState(me, Enum.ModifierState.MODIFIER_STATE_INVISIBLE) then return true end
+	if NPC.HasState(me, Enum.ModifierState.MODIFIER_STATE_INVISIBLE) or NPC.HasAnyModifier(me, K.FADE_MODS) then return true end
 	for i = 1, #K.NO_THINK_STATES do
 		if NPC.HasState(me, K.NO_THINK_STATES[i]) then return true end
 	end
@@ -231,7 +262,7 @@ function F.scan_tools(me, now)
 					slot.name = key
 					slot.spec = cspec
 					slot.cp = Ability.GetCastPoint(it, true) or 0
-					slot.range = Ability.GetCastRange(it) or 0
+					slot.range = combat.cast_range(it, 0)
 				end
 				local bspec = K.BREAK_ITEMS[key]
 				local raw_it = Ability.GetName(it)
@@ -248,7 +279,7 @@ function F.scan_tools(me, now)
 					slot.name = key
 					slot.spec = bspec
 					slot.cp = Ability.GetCastPoint(it, true) or 0
-					slot.range = Ability.GetCastRange(it) or 0
+					slot.range = combat.cast_range(it, 0)
 				end
 			end
 		end
@@ -269,7 +300,7 @@ function F.scan_tools(me, now)
 					slot.name = key
 					slot.spec = cspec
 					slot.cp = Ability.GetCastPoint(ab, true) or 0
-					slot.range = Ability.GetCastRange(ab) or 0
+					slot.range = combat.cast_range(ab, 0)
 				end
 				local bspec = combat.BREAK_SPELLS[key]
 				if bspec ~= nil then
@@ -280,7 +311,7 @@ function F.scan_tools(me, now)
 					slot.name = key
 					slot.spec = bspec
 					slot.cp = Ability.GetCastPoint(ab, true) or 0
-					slot.range = Ability.GetCastRange(ab) or 0
+					slot.range = combat.cast_range(ab, 0)
 				end
 			end
 		end
@@ -335,8 +366,9 @@ function F.enemy_spell_defense(enemy, idx, now)
 		if r > block_rem then block_rem = r end
 	end
 
-	local it_sph = NPC.GetItem(enemy, K.ITEM_SPHERE, true)
-	local it_mir = NPC.GetItem(enemy, K.ITEM_MIRROR, true)
+	local it_sph = NPC.GetItem(enemy, K.ITEM_SPHERE, true) or NPC.GetItem(enemy, "it" .. "em_sphere", true)
+	local it_mir = NPC.GetItem(enemy, K.ITEM_MIRROR, true) or NPC.GetItem(enemy, "it" .. "em_mirror_shield", true)
+	local has_sph_target = NPC.HasModifier(enemy, "modifier_" .. "it" .. "em_sphere_target")
 	if block_rem <= 0 then
 		if it_sph ~= nil then
 			local el = Ability.SecondsSinceLastUse(it_sph) or -1
@@ -361,7 +393,8 @@ function F.enemy_spell_defense(enemy, idx, now)
 
 	local linken_ready = false
 	if block_rem <= 0 then
-		if NPC.IsLinkensProtected(enemy) or NPC.IsMirrorProtected(enemy) then
+		if (it_sph ~= nil or it_mir ~= nil or has_sph_target)
+			and (NPC.IsLinkensProtected(enemy) or NPC.IsMirrorProtected(enemy)) then
 			linken_ready = true
 		elseif it_sph ~= nil and Ability.IsReady(it_sph) then
 			linken_ready = true
@@ -410,6 +443,14 @@ function F.tool_lead(tool, me, enemy, dist, hull_sum, ping, padding)
 	if spec.delay_key ~= nil then
 		local kv = Ability.GetLevelSpecialValueFor(ab, spec.delay_key)
 		if kv ~= nil and kv > 0 then delay = kv end
+	end
+	if spec.delay_extra_key ~= nil or spec.delay_extra ~= nil then
+		local extra = spec.delay_extra or 0
+		if spec.delay_extra_key ~= nil then
+			local kv_e = Ability.GetLevelSpecialValueFor(ab, spec.delay_extra_key)
+			if kv_e ~= nil and kv_e > 0 then extra = kv_e end
+		end
+		delay = delay + extra
 	end
 	local travel = 0
 	if spec.speed ~= nil then
@@ -549,18 +590,268 @@ function F.push_hud(enemy, rem, tag, is_linken)
 		ST.hud[n] = entry
 	end
 	entry.enemy = enemy
+	entry.pos = nil
 	entry.rem = rem
 	entry.tag = tag
 	entry.is_linken = is_linken
 	ST.hud_count = n
 end
 
+function F.push_hud_pos(pos, rem, tag)
+	local n = ST.hud_count + 1
+	local entry = ST.hud[n]
+	if entry == nil then
+		entry = {}
+		ST.hud[n] = entry
+	end
+	entry.enemy = nil
+	entry.pos = pos
+	entry.rem = rem
+	entry.tag = tag
+	entry.is_linken = true
+	ST.hud_count = n
+end
+
+local WK_PT_CACHE = {}
+local WK_PT_CACHE_N = 0
+
+function M.on_particle_create(data)
+	if not cfg.v.chain.enabled or data == nil or data.index == nil then return end
+	local pname = data.name
+	local full = data.fullName
+	local key = (type(full) == "string" and full ~= "") and full or pname
+	if key == nil then return end
+	local kind = WK_PT_CACHE[key]
+	if kind == false then return end
+	if kind == nil then
+		local is_reinc = (pname == "wraith_king_reincarnate") or (type(full) == "string" and full:find("wraith_king_reincarnate", 1, true) ~= nil and full:find("slow", 1, true) == nil)
+		local is_tomb = not is_reinc and ((pname == "wraith_king_tombstone_default") or (type(full) == "string" and full:find("wraith_king_tombstone", 1, true) ~= nil))
+		if WK_PT_CACHE_N > 512 then
+			WK_PT_CACHE = {}
+			WK_PT_CACHE_N = 0
+		end
+		WK_PT_CACHE_N = WK_PT_CACHE_N + 1
+		if is_reinc then
+			kind = "reinc"
+		elseif is_tomb then
+			kind = "tomb"
+		else
+			WK_PT_CACHE[key] = false
+			return
+		end
+		WK_PT_CACHE[key] = kind
+	end
+	local me = Heroes.GetLocal()
+	if me == nil then return end
+	if data.entity ~= nil and Entity.IsEntity(data.entity) and Entity.IsSameTeam(data.entity, me) then return end
+	if ST.watch_pt[data.index] == nil then
+		ST.watch_pt_n = ST.watch_pt_n + 1
+	end
+	ST.watch_pt[data.index] = {
+		kind = kind,
+		start_t = GameRules.GetGameTime(),
+		pos = nil,
+		dur = nil,
+		ent = data.entity,
+	}
+	M.watching_particles = true
+end
+
+function M.on_particle_update(data)
+	if ST.watch_pt_n == 0 or data == nil then return end
+	local rec = ST.watch_pt[data.index]
+	if rec == nil then return end
+	local cp = data.controlPoint
+	local pos = data.position
+	if pos == nil then return end
+	if cp == 0 then
+		rec.pos = Vector(pos.x, pos.y, pos.z)
+	elseif ((rec.kind == "reinc" and cp == 1) or (rec.kind == "tomb" and cp == 2)) and pos.x >= 1.2 and pos.x <= 6.0 then
+		rec.dur = pos.x
+	end
+	if rec.pos == nil then return end
+	local wk_key = -data.index
+	if rec.ent ~= nil and Entity.IsEntity(rec.ent) then
+		wk_key = Entity.GetIndex(rec.ent)
+	end
+	local dur = rec.dur or 3.0
+	local cur = ST.wk_reinc[wk_key]
+	if cur ~= nil then
+		cur.pos = rec.pos
+		if rec.dur ~= nil then cur.end_t = rec.start_t + rec.dur end
+	else
+		ST.wk_reinc[wk_key] = {
+			pos = rec.pos,
+			end_t = rec.start_t + dur,
+			pending_until = 0,
+		}
+	end
+end
+
+function F.tool_lead_pos(tool, me, pos, dist, hull_sum, ping, padding)
+	local spec = tool.spec
+	local ab = tool.ab
+	local cp = tool.cp or 0
+	local turn = 0
+	if spec.cast ~= "no_target" and spec.cast ~= "self_pos" then
+		turn = math.min(0.45, NPC.GetTimeToFacePosition(me, pos) or 0)
+	end
+	local delay = spec.delay or 0
+	if spec.delay_key ~= nil then
+		local kv = Ability.GetLevelSpecialValueFor(ab, spec.delay_key)
+		if kv ~= nil and kv > 0 then delay = kv end
+	end
+	if spec.delay_extra_key ~= nil or spec.delay_extra ~= nil then
+		local extra = spec.delay_extra or 0
+		if spec.delay_extra_key ~= nil then
+			local kv_e = Ability.GetLevelSpecialValueFor(ab, spec.delay_extra_key)
+			if kv_e ~= nil and kv_e > 0 then extra = kv_e end
+		end
+		delay = delay + extra
+	end
+	local travel = 0
+	if spec.speed ~= nil then
+		local spd = spec.speed
+		if spec.speed_key ~= nil then
+			local kv = Ability.GetLevelSpecialValueFor(ab, spec.speed_key)
+			if kv ~= nil and kv > 0 then spd = kv end
+		end
+		if spd > 0 then
+			travel = math.max(0, dist - hull_sum) / spd
+		end
+	end
+	return cp + turn + delay + travel + ping + padding
+end
+
+function F.track_wk_reinc(ctx)
+	local now = ctx.now
+	if ST.watch_pt_n > 0 then
+		for idx, p in pairs(ST.watch_pt) do
+			if now > p.start_t + 1.5 then
+				ST.watch_pt[idx] = nil
+				ST.watch_pt_n = math.max(0, ST.watch_pt_n - 1)
+			end
+		end
+		M.watching_particles = ST.watch_pt_n > 0
+	end
+	local heroes = ctx.all_heroes
+	if heroes == nil then return end
+	for i = 1, #heroes do
+		local h = heroes[i]
+		if h ~= nil and Entity.GetTeamNum(h) ~= ctx.me_team and NPC.GetUnitName(h) == "npc_dota_hero_skeleton_king" then
+			local idx = Entity.GetIndex(h)
+			local alive = Entity.IsAlive(h)
+			local prev_alive = ST.wk_alive[idx]
+			ST.wk_alive[idx] = alive
+			if alive then
+				if not Entity.IsDormant(h) then
+					ST.wk_last_pos[idx] = Entity.GetAbsOrigin(h)
+				end
+				local cur = ST.wk_reinc[idx]
+				if cur ~= nil and now <= cur.end_t + 0.35 then
+					ST.recent_banish[idx] = now + 0.25
+					ST.wk_reinc[idx] = nil
+				end
+			elseif prev_alive == true and ST.wk_reinc[idx] == nil then
+				local ab_r = NPC.GetAbility(h, "skeleton_king_reincarnation_custom")
+				if ab_r ~= nil then
+					local cd = Ability.GetCooldown(ab_r) or 0
+					local full_cd = Ability.GetCooldownLength(ab_r) or 0
+					if cd > 0 and full_cd > 0 and (full_cd - cd) <= 0.8 then
+						local pos = ST.wk_last_pos[idx] or Entity.GetAbsOrigin(h)
+						if pos ~= nil then
+							local dur = combat.has_talent(h, "modifier_skeleton_hero_6") and 2.0 or 3.0
+							ST.wk_reinc[idx] = { pos = pos, end_t = now + dur, pending_until = 0 }
+						end
+					end
+				end
+			end
+		end
+	end
+end
+
+function F.handle_wk_reinc(me, me_x, me_y, me_hull, is_silenced, is_muted, is_night_now, ping, padding, now, can_order, issued)
+	local me_pos = nil
+	for k, rec in pairs(ST.wk_reinc) do
+		if now > rec.end_t + 0.30 then
+			ST.wk_reinc[k] = nil
+		else
+			local rem = rec.end_t - now
+			local dist = combat.dist2d(me_x, me_y, rec.pos.x, rec.pos.y)
+			if rem > 0.04 and dist <= K.MAX_SCAN_DIST then
+				local best_tool, best_score, best_lead, best_label = nil, -1, 0, nil
+				local bonus = NPC.GetCastRangeBonus(me) or 0
+				for j = 1, #ST.cc_tools do
+					local tool = ST.cc_tools[j]
+					local spec = tool.spec
+					if spec.cast == "point" or spec.cast == "no_target" or spec.cast == "self_pos" then
+						local cat_ok = (spec.cat == "hard")
+							or (spec.cat == "root" and cfg.v.chain.root)
+							or (spec.cat == "silence" and cfg.v.chain.silence)
+						if cat_ok and F.tool_allowed(tool, is_silenced, is_muted, is_night_now, false, false, false, false) then
+							local eff_r
+							if spec.cast == "no_target" or spec.cast == "self_pos" then
+								local rad = spec.radius or 300
+								if spec.radius_key ~= nil then
+									local kv = Ability.GetLevelSpecialValueFor(tool.ab, spec.radius_key)
+									if kv ~= nil and kv > 0 then rad = kv end
+								end
+								eff_r = rad + 6
+							else
+								local r = tool.range > 0 and tool.range or 600
+								eff_r = r + bonus + math.min(120, (spec.aoe or 0) * 0.45)
+							end
+							if dist <= eff_r then
+								local lead = F.tool_lead_pos(tool, me, rec.pos, dist, me_hull + 24, ping, -0.05)
+								if lead > 0.05 then
+									local score = spec.prio
+									if score > best_score then
+										best_score = score
+										best_label = spec.label
+										if rem <= lead then
+											best_tool = tool
+											best_lead = lead
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+				if cfg.v.chain.visual then
+					F.push_hud_pos(rec.pos, rem, best_label or loc.t("x6_cc_reinc_tag"))
+				end
+				if not issued and can_order and best_tool ~= nil and now >= (rec.pending_until or 0) then
+					local lock = math.max(0.18, (best_tool.cp or 0) + 0.12)
+					local ok = false
+					if best_tool.spec.cast == "point" then
+						ok = orders.cast_position(me, best_tool.ab, rec.pos, orders.PRIO.CHAIN, lock, 0.08, false, "x6_chain_wk")
+					elseif best_tool.spec.cast == "self_pos" then
+						if me_pos == nil then me_pos = Entity.GetAbsOrigin(me) end
+						ok = orders.cast_position(me, best_tool.ab, me_pos, orders.PRIO.CHAIN, lock, 0.08, false, "x6_chain_wk")
+					else
+						ok = orders.cast_no_target(me, best_tool.ab, orders.PRIO.CHAIN, lock, 0.08, false, "x6_chain_wk")
+					end
+					if ok then
+						rec.pending_until = now + best_lead + 0.40
+						ST.next_scan_t = now + 0.05
+						issued = true
+						log.info("chain wk reinc", { tool = best_tool.spec.label, lead = string.format("%.2f", best_lead) })
+					end
+				end
+			end
+		end
+	end
+	return issued
+end
+
 function M.on_update(ctx)
 	ST.hud_count = 0
 	if not cfg.v.chain.enabled then return end
-	if combat.is_combo_active(ctx.now) then return end
 	if not ctx.in_game or not ctx.me_alive then return end
-	if #ctx.enemies == 0 then return end
+	F.track_wk_reinc(ctx)
+	if combat.is_combo_active(ctx.now) then return end
+	if #ctx.enemies == 0 and next(ST.wk_reinc) == nil then return end
 
 	local key = cfg.v.chain.hold_key_code
 	if key ~= nil and key ~= Enum.ButtonCode.KEY_NONE then
@@ -603,6 +894,9 @@ function M.on_update(ctx)
 
 	local enemies = ctx.enemies
 	local issued = false
+	if next(ST.wk_reinc) ~= nil then
+		issued = F.handle_wk_reinc(me, me_x, me_y, me_hull, is_silenced, is_muted, is_night_now, ping, padding, now, can_order, issued)
+	end
 
 	for i = 1, #enemies do
 		local enemy = enemies[i]
@@ -693,7 +987,8 @@ function M.on_update(ctx)
 					if not untracked_invuln and cat_ok and not skip_delayed_on_sil and F.tool_allowed(tool, is_silenced, is_muted, is_night_now, bkb_on, has_reflect, is_untargetable, linken_ready) then
 						local eff_range = F.tool_eff_range(tool, me, enemy, me_hull, en_hull)
 						if dist <= eff_range then
-							local lead = F.tool_lead(tool, me, enemy, dist, me_hull + en_hull, ping, padding)
+							local eff_pad = (invuln_rem > 0 and ctrl_rem <= invuln_rem + 0.01) and -0.04 or padding
+							local lead = F.tool_lead(tool, me, enemy, dist, me_hull + en_hull, ping, eff_pad)
 							if not spec.linken or block_rem <= 0 or block_rem <= lead then
 								local sil_eff = (spec.cat == "silence") and math.max(sil_rem, hard_rem, invuln_rem) or 0
 								local can_chain = (spec.cat == "silence")
@@ -784,11 +1079,15 @@ function M.on_draw(ctx)
 
 	for i = 1, ST.hud_count do
 		local entry = ST.hud[i]
-		local enemy = entry.enemy
-		if enemy ~= nil and Entity.IsAlive(enemy) then
-			local pos = Entity.GetAbsOrigin(enemy)
-			local h_off = NPC.GetHealthBarOffset(enemy, true) or 140
-			local world_pos = Vector(pos.x, pos.y, pos.z + h_off + 38)
+		local world_pos = nil
+		if entry.pos ~= nil then
+			world_pos = Vector(entry.pos.x, entry.pos.y, entry.pos.z + 140)
+		elseif entry.enemy ~= nil and Entity.IsAlive(entry.enemy) then
+			local pos = Entity.GetAbsOrigin(entry.enemy)
+			local h_off = NPC.GetHealthBarOffset(entry.enemy, true) or 140
+			world_pos = Vector(pos.x, pos.y, pos.z + h_off + 38)
+		end
+		if world_pos ~= nil then
 			local scr, vis = Render.WorldToScreen(world_pos)
 			if vis then
 				local txt
@@ -797,7 +1096,16 @@ function M.on_draw(ctx)
 				else
 					txt = string.format("%.1fs -> %s", entry.rem, entry.tag)
 				end
-				local ts = Render.TextSize(ST.font, 12, txt)
+				local ts = ST.txt_sz[txt]
+				if ts == nil then
+					if ST.txt_sz_n >= 64 then
+						ST.txt_sz = {}
+						ST.txt_sz_n = 0
+					end
+					ts = Render.TextSize(ST.font, 12, txt)
+					ST.txt_sz[txt] = ts
+					ST.txt_sz_n = ST.txt_sz_n + 1
+				end
 				local pw = ts.x + 14
 				local ph = 20
 				local x0 = math.floor(scr.x - pw * 0.5)
@@ -821,9 +1129,19 @@ function M.on_game_end()
 	ST.recent_banish = {}
 	ST.linken_popped = {}
 	ST.linken_followup = {}
+	ST.wk_reinc = {}
+	ST.wk_alive = {}
+	ST.wk_last_pos = {}
+	ST.watch_pt = {}
+	ST.watch_pt_n = 0
+	M.watching_particles = false
+	WK_PT_CACHE = {}
+	WK_PT_CACHE_N = 0
 	ST.hud_count = 0
 	ST.next_scan_t = 0
 	ST.next_prune_t = 0
+	ST.txt_sz = {}
+	ST.txt_sz_n = 0
 end
 
 return M
