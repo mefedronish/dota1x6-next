@@ -186,14 +186,6 @@ local header_h = 22
 local row_h = 24
 local drag = { active = false, dx = 0, dy = 0 }
 
-local fow_intel = {
-	next_req = 0,
-	next_scan = 0,
-	rr_idx = 0,
-	rows = {},
-	count = 0,
-}
-
 local enemy_inv_sig = {}
 local enemy_ps_track = {}
 local logged_inventory = false
@@ -689,72 +681,6 @@ local function update_glyph(ctx)
 	end
 end
 
-local function update_fow_inspect(ctx, now)
-	local hidden = {}
-	local seen_pid = {}
-	local all_h = ctx.all_heroes
-	for i = 1, #all_h do
-		local h = all_h[i]
-		if h ~= nil and h ~= ctx.me and not ctx.is_mk_soldier(h) and not NPC.IsIllusion(h) and Entity.IsAlive(h) then
-			local team = Entity.GetTeamNum(h)
-			if team ~= nil and team >= 2 and team ~= ctx.me_team and Entity.IsDormant(h) then
-				local pid = Hero.GetPlayerID(h) or -1
-				if pid >= 0 and not seen_pid[pid] then
-					seen_pid[pid] = true
-					hidden[#hidden + 1] = h
-				end
-			end
-		end
-	end
-
-	if #hidden > 0 and now >= fow_intel.next_req then
-		fow_intel.next_req = now + 2.0
-		fow_intel.rr_idx = (fow_intel.rr_idx % #hidden) + 1
-		local target = hidden[fow_intel.rr_idx]
-		local pid = Hero.GetPlayerID(target) or -1
-		if pid >= 0 then
-			net.send_custom("stats_tooltip_request", { unit = Entity.GetIndex(target), request = pid })
-		end
-	end
-
-	local tt_tbl = net.data.tooltip
-	local cnt = 0
-	if type(tt_tbl) == "table" then
-		for i = 1, #hidden do
-			local h = hidden[i]
-			local pid = Hero.GetPlayerID(h) or -1
-			local tt = pid >= 0 and tt_tbl[tostring(pid)] or nil
-			if type(tt) == "table" then
-				local tags = {}
-				if type(tt.crits) == "table" and #tt.crits > 0 then
-					tags[#tags + 1] = "CRIT"
-				end
-				if (tonumber(tt.accuracy) or 0) >= 70 then
-					tags[#tags + 1] = "MKB"
-				end
-				if (tonumber(tt.attack_speed_bonus) or 0) >= 120 then
-					tags[#tags + 1] = "+AS"
-				end
-				if (tonumber(tt.attack_lifesteal) or 0) >= 15 or (tonumber(tt.spell_lifesteal) or 0) >= 15 then
-					tags[#tags + 1] = "LS"
-				end
-				if (tonumber(tt.cooldown) or 0) >= 15 then
-					tags[#tags + 1] = string.format("CD%d%%", math.floor(tonumber(tt.cooldown) + 0.5))
-				end
-				if #tags > 0 then
-					cnt = cnt + 1
-					local r = fow_intel.rows[cnt] or {}
-					fow_intel.rows[cnt] = r
-					r.icon = get_hero_icon(NPC.GetUnitName(h))
-					r.tags = table.concat(tags, " ")
-				end
-			end
-		end
-	end
-	for i = cnt + 1, #fow_intel.rows do fow_intel.rows[i] = nil end
-	fow_intel.count = cnt
-end
-
 function M.on_update(ctx)
 	local ov = cfg.v.overlay
 	if not ov.enabled or not ctx.in_game then
@@ -762,7 +688,6 @@ function M.on_update(ctx)
 		drag.active = false
 		enemy_count = 0
 		glyph_count = 0
-		fow_intel.count = 0
 		return
 	end
 
@@ -774,7 +699,7 @@ function M.on_update(ctx)
 		next_hero_scan, next_glyph_scan = now, now
 	end
 	if ctx.me == nil then
-		enemy_count, glyph_count, fow_intel.count = 0, 0, 0
+		enemy_count, glyph_count = 0, 0
 		return
 	end
 	if now >= next_hero_scan then
@@ -789,16 +714,6 @@ function M.on_update(ctx)
 		last_net_ver = net.version
 		next_glyph_scan = now + 1.0
 		update_glyph(ctx)
-	end
-
-	if ov.fow_inspect and ctx.me_team >= 0 and ctx.dota_time > 5 and net.version > 0
-		and GameRules.GetGameState() == Enum.GameState.DOTA_GAMERULES_STATE_GAME_IN_PROGRESS and not GameRules.IsPaused() then
-		if now >= fow_intel.next_scan then
-			fow_intel.next_scan = now + 0.25
-			update_fow_inspect(ctx, now)
-		end
-	else
-		fow_intel.count = 0
 	end
 end
 
@@ -1122,31 +1037,6 @@ local function draw_meta_strip(entry, cx, top_y)
 	end
 end
 
-local function draw_fow_intel_panel(ctx)
-	if fow_intel.count <= 0 then return end
-	local screen = Render.ScreenSize()
-	local glyph_h = (cfg.v.overlay.glyph and glyph_count > 0) and (header_h + glyph_count * row_h + 10) or 0
-	local total_h = header_h + fow_intel.count * 22 + 4
-	ensure_panel_pos(screen, glyph_h + total_h)
-	local x = panel_x
-	local y = panel_y + glyph_h
-	local p0 = Vec2(x, y)
-	local p1 = Vec2(x + panel_w, y + total_h)
-
-	theme.draw_frame(x, y, panel_w, total_h, header_h, false, nil)
-	Render.Text(font_bold, 11, loc.t("x6_ov_fow_intel_title"), Vec2(x + 8, y + 5), C_ACTIVE)
-
-	local ry = y + header_h + 2
-	for i = 1, fow_intel.count do
-		local row = fow_intel.rows[i]
-		if row.icon > 0 then
-			Render.Image(row.icon, Vec2(x + 8, ry + 2), Vec2(16, 16), C_WHITE, 8, Enum.DrawFlags.RoundCornersAll, UV_ZERO, UV_ONE, 0)
-		end
-		Render.Text(font_bold, 10, row.tags, Vec2(x + 28, ry + 4), C_TEXT)
-		ry = ry + 22
-	end
-end
-
 function M.on_draw(ctx)
 	local ov = cfg.v.overlay
 	if not ov.enabled or not ctx.in_game then return end
@@ -1196,17 +1086,13 @@ function M.on_draw(ctx)
 	if ov.glyph then
 		draw_glyph_panel(ctx)
 	end
-	if ov.fow_inspect then
-		draw_fow_intel_panel(ctx)
-	end
 end
 
 function M.on_key(data)
 	if Engine.GetUIState() ~= Enum.UIState.DOTA_GAME_UI_DOTA_INGAME then drag.active = false; return true end
 	local ov = cfg.v.overlay
 	local has_glyph = ov.glyph and glyph_count > 0
-	local has_fow = ov.fow_inspect and fow_intel.count > 0
-	if not ov.enabled or Menu.Opened() or (not has_glyph and not has_fow) then drag.active = false; return true end
+	if not ov.enabled or Menu.Opened() or not has_glyph then drag.active = false; return true end
 	if data.key ~= Enum.ButtonCode.KEY_MOUSE1 then return true end
 
 	if data.event == Enum.EKeyEvent.EKeyEvent_KEY_DOWN then
@@ -1232,10 +1118,6 @@ function M.on_game_end()
 	end
 	enemy_count = 0
 	glyph_count = 0
-	fow_intel.count = 0
-	fow_intel.next_req = 0
-	fow_intel.next_scan = 0
-	fow_intel.rr_idx = 0
 	next_hero_scan = 0
 	next_glyph_scan = 0
 	last_net_ver = -1

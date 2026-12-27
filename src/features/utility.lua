@@ -257,7 +257,8 @@ local ST = {
 	next_draft_check = 0,
 	draft_turn_at = 0,
 	draft_next_try = 0,
-	draft_sub_on = false,
+	draft_tries = 0,
+	draft_last_hero = nil,
 	next_sniper_check = 0,
 	next_purples_load = 0,
 	purples_hero = nil,
@@ -274,6 +275,7 @@ local ST = {
 	kunkka_pos = nil,
 	kunkka_seq = 0,
 	last_choise_seq = 0,
+	gray_seq_tries = 0,
 	gray_cd_until = 0,
 	pos_loaded = false,
 	x = -1,
@@ -340,14 +342,6 @@ function F.panel_visible_refresh(p)
 		return true
 	end
 	return false
-end
-
-function F.sync_draft_sub()
-	local want = cfg.v.utility.enabled and cfg.v.utility.draft
-	if want ~= ST.draft_sub_on then
-		ST.draft_sub_on = want
-		net.subscribe(want)
-	end
 end
 
 function F.try_midas_for(unit, ctx)
@@ -910,16 +904,19 @@ function F.value_in_table(tbl, val)
 end
 
 function F.tick_draft(now)
-	F.sync_draft_sub()
 	local u = cfg.v.utility
 	local in_game = Engine.IsInGame()
 	local in_session = in_game or Engine.GetUIState() == Enum.UIState.DOTA_GAME_UI_DOTA_INGAME
 	if not u.enabled or not u.draft or not in_session then
 		ST.draft_turn_at = 0
+		ST.draft_tries = 0
+		ST.draft_last_hero = nil
 		return
 	end
 	if in_game and Heroes.GetLocal() ~= nil then
 		ST.draft_turn_at = 0
+		ST.draft_tries = 0
+		ST.draft_last_hero = nil
 		return
 	end
 	if now < ST.next_draft_check then return end
@@ -939,6 +936,8 @@ function F.tick_draft(now)
 	local active = cp.active_player
 	if type(active) ~= "table" or tonumber(active.current_team) ~= lt then
 		ST.draft_turn_at = 0
+		ST.draft_tries = 0
+		ST.draft_last_hero = nil
 		return
 	end
 
@@ -947,6 +946,8 @@ function F.tick_draft(now)
 	local me_lobby = type(lp_map) == "table" and lp_map[tostring(lp)] or nil
 	if type(me_lobby) ~= "table" or me_lobby.picked_hero ~= nil then
 		ST.draft_turn_at = 0
+		ST.draft_tries = 0
+		ST.draft_last_hero = nil
 		return
 	end
 
@@ -974,9 +975,15 @@ function F.tick_draft(now)
 	end
 
 	if pick_unit ~= nil then
+		if pick_unit ~= ST.draft_last_hero then
+			ST.draft_last_hero = pick_unit
+			ST.draft_tries = 0
+		end
+		if ST.draft_tries >= 3 then return end
+		ST.draft_tries = ST.draft_tries + 1
 		ST.draft_next_try = now + 1.5
 		if net.send_custom("chose_hero", { hero = pick_unit }) then
-			log.info("auto draft pick", { hero = pick_unit })
+			log.info("auto draft pick", { hero = pick_unit, try = ST.draft_tries })
 		end
 	end
 end
@@ -1056,9 +1063,6 @@ function F.sync_purple_levels()
 				end
 			end
 			t.locked = blocked
-		end
-		if t.maxed or t.locked then
-			ST.wanted[t.name] = nil
 		end
 	end
 end
@@ -1297,18 +1301,34 @@ end
 
 function F.tick_gray_prio(ctx)
 	local u = cfg.v.utility
-	if u.gray_prio == nil or u.gray_prio <= 0 or ctx.now < ST.gray_cd_until then return end
-	local want_id = K.GRAY_IDS[u.gray_prio]
-	if want_id == nil then return end
+	if not u.gray_autopick then return end
+	if ctx.now < ST.gray_cd_until then return end
+	local want_cfg = (u.gray_prio ~= nil and u.gray_prio > 0) and K.GRAY_IDS[u.gray_prio] or nil
+
 	local ch = net.data.choise
-	if type(ch) ~= "table" or ch.rarity ~= "gray" or ch.seq == ST.last_choise_seq or type(ch.choise) ~= "table" then
+	if type(ch) ~= "table" or ch.rarity ~= "gray" or type(ch.choise) ~= "table" or #ch.choise == 0 then
 		return
 	end
+	if ch.seq ~= ST.last_choise_seq then
+		ST.last_choise_seq = ch.seq
+		ST.gray_seq_tries = 0
+	end
+	if ST.gray_seq_tries >= 3 then return end
 
 	local lp = net.data.local_player_id
 	local upg_entry = (lp ~= nil and lp >= 0) and net.data.upgrades[tostring(lp)] or nil
-	local has_prio = type(upg_entry) == "table" and upg_entry.priority ~= nil and upg_entry.priority ~= ""
-	if has_prio and not u.gray_autopick then return end
+	local raw_prio = type(upg_entry) == "table" and upg_entry.priority or nil
+	local pinned = (type(raw_prio) == "string" and raw_prio ~= "") and raw_prio or nil
+
+	local want_id, send_prio
+	if pinned ~= nil then
+		want_id = pinned
+		send_prio = 0
+	else
+		if want_cfg == nil then return end
+		want_id = want_cfg
+		send_prio = 1
+	end
 	if F.has_enemy_near(ctx, 800) then return end
 
 	local match_idx = nil
@@ -1322,10 +1342,13 @@ function F.tick_gray_prio(ctx)
 	if match_idx == nil then return end
 
 	local pnl = net.find_panel("Cards") or net.find_panel("ChoiseSmallPanel")
-	if net.send_custom("activate_choise", { chosen = match_idx, priority = 1 }, pnl) then
-		ST.last_choise_seq = ch.seq
-		ST.gray_cd_until = ctx.now + 1.0
-		log.info("gray priority sent", { talent = want_id, chosen = match_idx })
+	ST.gray_seq_tries = ST.gray_seq_tries + 1
+	if net.send_custom("activate_choise", { chosen = match_idx, priority = send_prio }, pnl) then
+		ST.gray_cd_until = ctx.now + 1.2
+		log.info("gray priority sent", { talent = want_id, chosen = match_idx, priority = send_prio, try = ST.gray_seq_tries })
+	else
+		ST.gray_cd_until = ctx.now + 0.5
+		log.info("gray priority send failed", { talent = want_id, chosen = match_idx, try = ST.gray_seq_tries })
 	end
 end
 
@@ -1422,17 +1445,20 @@ function F.draw_sniper_ui()
 			if (ry + K.ROW_H) >= ly and ry <= (ly + list_h) then
 				local on = ST.wanted[t.name] == true
 				local dis = t.maxed or t.locked
-				local bg = dis and C.ROW_LOCK or (on and C.ROW_ON or C.ROW)
-				local brd = on and C.BORDER_ON or C.BORDER
+				local active_on = on and not dis
+				local bg = dis and C.ROW_LOCK or (active_on and C.ROW_ON or C.ROW)
+				local brd = active_on and C.BORDER_ON or C.BORDER
 				Render.FilledRect(Vec2(lx + 2, ry), Vec2(lx + lw - 2, ry + K.ROW_H), bg, 4, Enum.DrawFlags.RoundCornersAll)
-				if on then
+				if active_on then
 					Render.Rect(Vec2(lx + 2, ry), Vec2(lx + lw - 2, ry + K.ROW_H), brd, 4, Enum.DrawFlags.RoundCornersAll, 1)
 				end
 
 				local cbx, cby = lx + 8, ry + 6
-				Render.Rect(Vec2(cbx, cby), Vec2(cbx + 14, cby + 14), on and C.PURPLE or C.MUTED, 3, Enum.DrawFlags.RoundCornersAll, 1)
-				if on then
+				Render.Rect(Vec2(cbx, cby), Vec2(cbx + 14, cby + 14), active_on and C.PURPLE or C.MUTED, 3, Enum.DrawFlags.RoundCornersAll, 1)
+				if active_on then
 					Render.FilledRect(Vec2(cbx + 3, cby + 3), Vec2(cbx + 11, cby + 11), C.PURPLE, 2, Enum.DrawFlags.RoundCornersAll)
+				elseif t.locked and on then
+					Render.FilledRect(Vec2(cbx + 3, cby + 3), Vec2(cbx + 11, cby + 11), C.MUTED, 2, Enum.DrawFlags.RoundCornersAll)
 				end
 
 				local tag = "[" .. (K.SKILL_TAG[t.sn] or "?") .. "]"
@@ -1684,7 +1710,6 @@ function F.tick_gadget(ctx)
 end
 
 function M.on_update(ctx)
-	F.sync_draft_sub()
 	if not cfg.v.utility.enabled then
 		ST.gadget = nil
 		ST.cargo = nil
@@ -1851,6 +1876,8 @@ function M.on_game_end()
 	ST.next_draft_check = 0
 	ST.draft_turn_at = 0
 	ST.draft_next_try = 0
+	ST.draft_tries = 0
+	ST.draft_last_hero = nil
 	ST.next_sniper_check = 0
 	ST.next_purples_load = 0
 	ST.purples_hero = nil
@@ -1867,6 +1894,7 @@ function M.on_game_end()
 	ST.kunkka_pos = nil
 	ST.kunkka_seq = 0
 	ST.last_choise_seq = 0
+	ST.gray_seq_tries = 0
 	ST.gray_cd_until = 0
 	ST.drag = false
 	ST.scroll = 0

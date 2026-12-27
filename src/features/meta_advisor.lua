@@ -84,8 +84,6 @@ local ST = {
 	pick_rows = {},
 	pick_preview_items = {},
 	scout_rows = {},
-	scout_queried = {},
-	next_scout_req = 0,
 	last_scout_ver = -1,
 	match_view = nil,
 	pos_loaded = false,
@@ -259,8 +257,6 @@ function F.reset_match_state()
 	ST.pick_rows = {}
 	ST.pick_preview_items = {}
 	ST.scout_rows = {}
-	ST.scout_queried = {}
-	ST.next_scout_req = 0
 	ST.last_scout_ver = -1
 	ST.match_view = nil
 end
@@ -444,32 +440,7 @@ function F.build_items_and_counters(t, enemies, owned_map, counter_enemy)
 	return top6, result
 end
 
-function F.best_scout_legendary(steamid, target_hero)
-	if steamid == nil or steamid == "" then return nil end
-	local ph = net.data.player_heroes
-	local rec = type(ph) == "table" and ph[steamid] or nil
-	if type(rec) ~= "table" or type(rec.rows) ~= "table" then return nil end
-	local best_tal = nil
-	local best_games = 0
-	for i = 1, #rec.rows do
-		local r = rec.rows[i]
-		if type(r) == "table" and (target_hero == nil or r.hero == target_hero) and type(r.talents) == "table" then
-			for j = 1, #r.talents do
-				local t = r.talents[j]
-				local tg = tonumber(t.games) or 0
-				if tg > best_games then
-					best_games = tg
-					local sk = tonumber(t.skill)
-					local tag = sk and K.SKILL_TAG[sk] or tostring(t.skill or "?")
-					best_tal = string.format("[%s] %.1f", tag, tonumber(t.place) or 0)
-				end
-			end
-		end
-	end
-	return best_tal
-end
-
-function F.build_scout_row(pid, v, sdata, sub, lpo, now)
+function F.build_scout_row(pid, sdata, sub, lpo)
 	local pkey = tostring(pid)
 	local sd = type(sdata[pkey]) == "table" and sdata[pkey] or {}
 	local sb = type(sub[pkey]) == "table" and sub[pkey] or {}
@@ -500,43 +471,26 @@ function F.build_scout_row(pid, v, sdata, sub, lpo, now)
 		top3[i] = heroes[i]
 	end
 
-	local steamid = v.steamid ~= nil and string.format("%.0f", tonumber(v.steamid) or 0) or ""
-	if steamid == "0" then steamid = "" end
-	local picked = type(v.picked_hero) == "string" and v.picked_hero or nil
-
-	if cfg.v.meta.lobby_scout_builds and steamid ~= "" and not ST.scout_queried[steamid] and now >= ST.next_scout_req then
-		ST.next_scout_req = now + 1.5
-		ST.scout_queried[steamid] = net.send_custom("mm_1x6_player_heroes", { account = steamid })
-	end
-
-	local target_hero = picked or (top3[1] and top3[1].unit or nil)
-	local leg_tag = cfg.v.meta.lobby_scout_builds and F.best_scout_legendary(steamid, target_hero) or nil
-
 	return {
 		pid = pid,
 		rating = rating,
 		calib = calib,
 		games = games,
 		is_lp = is_lp,
-		picked = picked,
 		top3 = top3,
-		leg_tag = leg_tag,
 	}
 end
 
-function F.update_lobby_scout(now)
-	local builds = cfg.v.meta.lobby_scout_builds
+function F.update_lobby_scout()
 	if not cfg.v.meta.lobby_scout then
 		if #ST.scout_rows > 0 then ST.scout_rows = {} end
 		ST.last_scout_ver = -1
 		return
 	end
-	if ST.last_scout_ver == net.version and ST.scout_builds == builds and ST.scout_lp == ST.lp and ST.scout_lt == ST.lt
-		and (not builds or now < ST.next_scout_req) then
+	if ST.last_scout_ver == net.version and ST.scout_lp == ST.lp and ST.scout_lt == ST.lt then
 		return
 	end
 	ST.last_scout_ver = net.version
-	ST.scout_builds = builds
 	ST.scout_lp = ST.lp
 	ST.scout_lt = ST.lt
 
@@ -559,7 +513,7 @@ function F.update_lobby_scout(now)
 		if pid ~= nil and type(v) == "table" and (lp < 0 or pid ~= lp) then
 			local pt = tonumber(v.player_team)
 			if lt < 0 or pt == nil or pt < 0 or pt ~= lt then
-				rows[#rows + 1] = F.build_scout_row(pid, v, sdata, sub, lpo, now)
+				rows[#rows + 1] = F.build_scout_row(pid, sdata, sub, lpo)
 			end
 		end
 	end
@@ -567,7 +521,7 @@ function F.update_lobby_scout(now)
 	if #rows == 0 and cfg.v.core.debug and lp >= 0 then
 		local me_v = lobby[tostring(lp)]
 		if type(me_v) == "table" then
-			rows[1] = F.build_scout_row(lp, me_v, sdata, sub, lpo, now)
+			rows[1] = F.build_scout_row(lp, sdata, sub, lpo)
 		end
 	end
 
@@ -576,9 +530,6 @@ function F.update_lobby_scout(now)
 		return a.pid < b.pid
 	end)
 	ST.scout_rows = rows
-	if builds and ST.next_scout_req <= now then
-		ST.next_scout_req = now + 1.5
-	end
 end
 
 function F.recompute_pick()
@@ -1270,10 +1221,7 @@ function F.draw_pick_mode(x, y, w, s)
 				Render.Text(ST.f_bold, math.floor(10 * s), tostring(th.lvl), Vec2(hx + sic_sz + 2, ty), C.MUTED)
 				hx = hx + sic_sz + math.floor(22 * s)
 			end
-			if sr.leg_tag ~= nil then
-				local lsz = F.text_size(ST.f_bold, fs10, sr.leg_tag)
-				Render.Text(ST.f_bold, fs10, sr.leg_tag, Vec2(x + w - pad - lsz.x - 4, ty), C.GOLD)
-			elseif sr.games > 0 then
+			if sr.games > 0 then
 				local gtxt = tostring(sr.games) .. loc.t("x6_ma_scout_games")
 				local gsz = F.text_size(ST.f_reg, math.floor(10 * s), gtxt)
 				Render.Text(ST.f_reg, math.floor(10 * s), gtxt, Vec2(x + w - pad - gsz.x - 4, ty), C.MUTED)
@@ -1554,7 +1502,7 @@ function M.on_update_ex(now)
 	ST.detected_tals = det_tals
 
 	if mode == "pick" then
-		F.update_lobby_scout(now)
+		F.update_lobby_scout()
 	elseif ST.last_scout_ver ~= -1 then
 		ST.last_scout_ver = -1
 		ST.scout_rows = {}
