@@ -220,9 +220,6 @@ local function build_overlay(v, api)
 	children[#children + 1] = cfg.switch(g_main, v.overlay, "stats_cdr", "x6_ov_stats_cdr", true, "\u{f017}", "x6_ov_stats_cdr_tip")
 	children[#children + 1] = cfg.switch(g_hud, v.overlay, "lethal_hud", "x6_ov_lethal", true, "\u{f54c}", "x6_ov_lethal_tip")
 	children[#children + 1] = cfg.switch(g_hud, v.overlay, "farm_hud", "x6_ov_farm_hud", true, "\u{f0c0}", "x6_ov_farm_hud_tip")
-	local w_fow_insp = cfg.switch(g_hud, v.overlay, "fow_inspect", "x6_ov_fow_inspect", false, "\u{f002}", "x6_ov_fow_inspect_tip")
-	w_fow_insp:Unsafe(true)
-	children[#children + 1] = w_fow_insp
 	children[#children + 1] = cfg.slider(g_size, v.overlay, "icon_size", "x6_ov_icon_size", 16, 36, 22, "%d px", "\u{f065}")
 	children[#children + 1] = cfg.slider(g_size, v.overlay, "ov_item_size", "x6_ov_item_size", 14, 32, 18, "%d px", "\u{f065}")
 
@@ -317,6 +314,7 @@ local function build_utility(v, api)
 	local draft_deps = {}
 	local treas_deps = {}
 	local reroll_deps = {}
+	local gray_deps = {}
 	local illu_deps = {}
 	local reroll_btn = nil
 
@@ -335,6 +333,8 @@ local function build_utility(v, api)
 		for i = 1, #treas_deps do treas_deps[i]:Disabled(not tr_on) end
 		local rr_on = on and v.utility.reroll
 		for i = 1, #reroll_deps do reroll_deps[i]:Disabled(not rr_on) end
+		local gp_on = on and v.utility.gray_autopick
+		for i = 1, #gray_deps do gray_deps[i]:Disabled(not gp_on) end
 		local il_on = on and v.utility.illusion_farm
 		for i = 1, #illu_deps do illu_deps[i]:Disabled(not il_on) end
 		if reroll_btn then reroll_btn:Disabled(not rr_on) end
@@ -400,8 +400,8 @@ local function build_utility(v, api)
 	}
 	local w_gprio = cfg.combo(g_spec, v.utility, "gray_prio", "x6_ut_gray_prio", gray_keys, 0, "\u{f005}", "x6_ut_gray_prio_tip")
 	w_gprio:Unsafe(true)
-	deps[#deps + 1] = w_gprio
-	local w_gap = cfg.switch(g_spec, v.utility, "gray_autopick", "x6_ut_gray_autopick", false, "\u{f058}", "x6_ut_gray_autopick_tip")
+	gray_deps[#gray_deps + 1] = w_gprio
+	local w_gap = cfg.switch(g_spec, v.utility, "gray_autopick", "x6_ut_gray_autopick", false, "\u{f058}", "x6_ut_gray_autopick_tip", sync)
 	w_gap:Unsafe(true)
 	deps[#deps + 1] = w_gap
 
@@ -475,9 +475,6 @@ local function build_meta(v, api)
 	deps[#deps + 1] = cfg.switch(g_main, v.meta, "pick", "x6_ma_pick", true, "\u{f007}")
 	deps[#deps + 1] = cfg.switch(g_main, v.meta, "match", "x6_ma_match", true, "\u{f11b}")
 	deps[#deps + 1] = cfg.switch(g_main, v.meta, "lobby_scout", "x6_ma_lobby_scout", true, "\u{f002}", "x6_ma_lobby_scout_tip")
-	local w_builds = cfg.switch(g_main, v.meta, "lobby_scout_builds", "x6_ma_lobby_builds", false, "\u{f0cb}", "x6_ma_lobby_builds_tip")
-	w_builds:Unsafe(true)
-	deps[#deps + 1] = w_builds
 	deps[#deps + 1] = cfg.switch(g_view, v.meta, "shop_only", "x6_ma_shop_only", false, "\u{f07a}")
 	deps[#deps + 1] = cfg.slider(g_view, v.meta, "scale", "x6_ma_scale", 70, 130, 100, "%d%%", "\u{f065}")
 	deps[#deps + 1] = cfg.button(g_view, "x6_ma_reset_pos", function()

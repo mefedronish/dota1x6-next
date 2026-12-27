@@ -34,8 +34,6 @@ local SYNC_BODY_JS = [=[
 			G._x6s6 = {
 				pstats: {},
 				kunkka: null,
-				tooltip: {},
-				heroes: {},
 				choise: null,
 				wave: null,
 				necro: null,
@@ -61,6 +59,7 @@ local SYNC_BODY_JS = [=[
 		if (typeof GameEvents !== "undefined" && !hooks.ready) {
 			var sub = GameEvents.Subscribe_custom || GameEvents.Subscribe;
 			if (sub) {
+				// Use stats only when already supplied by the game.
 				subEv(sub, "update_player_stats", function(d) {
 					var St = G._x6s6;
 					if (!St || !d || d.id === undefined) return;
@@ -85,58 +84,6 @@ local SYNC_BODY_JS = [=[
 						seq: St.seq
 					};
 				});
-				subEv(sub, "stats_tooltip_data", function(d) {
-					var St = G._x6s6;
-					if (!St || !d) return;
-					St.seq++;
-					St.tooltip[String(d.request || 0)] = {
-						cooldown: d.cooldown || 0,
-						health: d.health || 0,
-						health_bonus: d.health_bonus || 0,
-						mana: d.mana || 0,
-						mana_bonus: d.mana_bonus || 0,
-						attack_speed_bonus: d.attack_speed_bonus || 0,
-						cast_range: d.cast_range || 0,
-						item_damage: d.item_damage || 0,
-						attack_lifesteal: d.attack_lifesteal || 0,
-						spell_lifesteal: d.spell_lifesteal || 0,
-						heal: d.heal || 0,
-						crits: d.crits || [],
-						accuracy: d.accuracy || 0,
-						seq: St.seq
-					};
-				});
-				subEv(sub, "mm_1x6_player_heroes", function(d) {
-					var St = G._x6s6;
-					if (!St || !d) return;
-					var acc = String(d.account || "");
-					if (!acc) return;
-					if (d.error) {
-						St.heroes[acc] = { err: 1, rows: [] };
-						return;
-					}
-					var part = Number(d.part || 1);
-					if (part <= 1 || !St.heroes[acc] || !St.heroes[acc].rows) {
-						St.heroes[acc] = { err: 0, rows: [] };
-					}
-					var dst = St.heroes[acc].rows;
-					var rows = d.rows;
-					if (rows) {
-						for (var rkey in rows) {
-							var r = rows[rkey];
-							if (r && r.hero) {
-								var tals = [];
-								if (r.talents) {
-									for (var tkey in r.talents) {
-										var t = r.talents[tkey];
-										if (t) tals.push({ skill: t.skill, games: t.games || 0, place: t.place || 0 });
-									}
-								}
-								dst.push({ hero: r.hero, mode: r.mode, games: r.games || 0, place: r.place || 0, rating: r.rating || 0, talents: tals });
-							}
-						}
-					}
-				});
 				subEv(sub, "show_choise", function(d) {
 					var St = G._x6s6;
 					if (!St || !d) return;
@@ -145,7 +92,11 @@ local SYNC_BODY_JS = [=[
 					if (d.choise) {
 						for (var k in d.choise) {
 							var c = d.choise[k];
-							if (c && c.name) arr.push({ idx: Number(k), name: c.name, sn: c.skill_number || 0 });
+							if (typeof c === "string" && c) {
+								arr.push({ idx: Number(k), name: c, sn: 0 });
+							} else if (c && c.name) {
+								arr.push({ idx: Number(k), name: c.name, sn: c.skill_number || 0 });
+							}
 						}
 					}
 					St.choise = { rarity: d.rarity || "", after_legen: d.after_legen || 0, refresh: d.refresh || 0, choise: arr, seq: St.seq };
@@ -186,8 +137,8 @@ local SYNC_BODY_JS = [=[
 					if (!St) return;
 					St.necro = null;
 				});
-				hooks.ready = hooks.update_player_stats && hooks.UpdateKunkkaPanel && hooks.stats_tooltip_data &&
-					hooks.mm_1x6_player_heroes && hooks.show_choise && hooks.end_choise &&
+				hooks.ready = hooks.update_player_stats && hooks.UpdateKunkkaPanel &&
+					hooks.show_choise && hooks.end_choise &&
 					hooks.timer_progress && hooks.NecroWave_think && hooks.NecroWave_hide;
 			}
 		}
@@ -298,8 +249,7 @@ local SYNC_BODY_JS = [=[
 			inventory: inventory,
 			spectator_points: readIds("spectator_points", maxId),
 			voice_radius: vr,
-			pstats: S.pstats,
-			tooltip: S.tooltip
+			pstats: S.pstats
 		};
 		if (S.kunkka) payload.kunkka = S.kunkka;
 		if (S.choise) payload.choise = S.choise;
@@ -315,7 +265,6 @@ local SYNC_BODY_JS = [=[
 			payload.custom_pick = cpick;
 			payload.server_data = readIds("server_data", maxId);
 			payload.sub_data = readSubData(maxId);
-			payload.player_heroes = S.heroes;
 		}
 		root.SetAttributeString("x6_net_v5", JSON.stringify(payload));
 		root.SetAttributeString("x6_net_err", "");
@@ -330,7 +279,7 @@ local SYNC_BODY_JS = [=[
 local SYNC_MATCH_JS = "(function(units){var inMatch = true;\n" .. SYNC_BODY_JS
 local SYNC_PICK_JS = "(function(units){var inMatch = false;\n" .. SYNC_BODY_JS .. ");"
 local SYNC_DEFAULT_JS = SYNC_MATCH_JS .. ");"
-local RESET_JS = "(function(){var G=(typeof GameUI!=='undefined'&&GameUI.CustomUIConfig)?GameUI.CustomUIConfig():$.GetContextPanel();if(G&&G._x6s6){G._x6s6.pstats={};G._x6s6.kunkka=null;G._x6s6.choise=null;G._x6s6.tooltip={};G._x6s6.heroes={};G._x6s6.wave=null;G._x6s6.necro=null;}})();"
+local RESET_JS = "(function(){var G=(typeof GameUI!=='undefined'&&GameUI.CustomUIConfig)?GameUI.CustomUIConfig():$.GetContextPanel();if(G&&G._x6s6){G._x6s6.pstats={};G._x6s6.kunkka=null;G._x6s6.choise=null;G._x6s6.wave=null;G._x6s6.necro=null;}})();"
 
 local M = {
 	data = {
@@ -348,8 +297,6 @@ local M = {
 		player_stats = {},
 		inventory = {},
 		kunkka = nil,
-		tooltip = {},
-		player_heroes = {},
 		choise = nil,
 		wave = nil,
 		necro = nil,
@@ -365,10 +312,7 @@ local next_sync_at = 0
 local last_glyph_cnt = -1
 local next_warn_at = 0
 local stats_seen = false
-local stats_attempts = 0
-local next_stats_at = 0
 local bridge_by_name = false
-local subscribers = 0
 local missing_inventory = {}
 local inventory_units = {}
 
@@ -394,11 +338,6 @@ local function sync_script(in_match)
 	for k in pairs(missing_inventory) do missing_inventory[k] = nil end
 	if n == 0 then return SYNC_DEFAULT_JS end
 	return SYNC_MATCH_JS .. "[" .. table.concat(inventory_units, ",", 1, n) .. "]);"
-end
-
-function M.subscribe(active)
-	subscribers = subscribers + (active and 1 or -1)
-	if subscribers < 0 then subscribers = 0 end
 end
 
 local function panel_valid(panel)
@@ -521,12 +460,6 @@ local function apply_decoded(decoded, is_full)
 	elseif decoded.kunkka ~= nil then
 		d.kunkka = type(decoded.kunkka) == "table" and decoded.kunkka or nil
 	end
-	if is_full or decoded.tooltip ~= nil then
-		d.tooltip = type(decoded.tooltip) == "table" and decoded.tooltip or {}
-	end
-	if is_full or decoded.player_heroes ~= nil then
-		d.player_heroes = type(decoded.player_heroes) == "table" and decoded.player_heroes or {}
-	end
 	if is_full then
 		d.choise = type(decoded.choise) == "table" and decoded.choise or nil
 		d.wave = type(decoded.wave) == "table" and decoded.wave or nil
@@ -615,11 +548,6 @@ function M.tick(now)
 		last_raw, last_in_match = raw, in_match
 		apply_decoded(data, true)
 	end
-	if in_match and stats_attempts < 3 and t >= next_stats_at and not next(M.data.player_stats) then
-		next_stats_at = t + 5
-		stats_attempts = stats_attempts + 1
-		M.send_custom("request_player_stats", {})
-	end
 end
 
 function M.send_custom(event_name, payload, panel_override)
@@ -667,8 +595,6 @@ function M.reset()
 	M.synced_at = nil
 	missing_inventory = {}
 	M.data.kunkka = nil
-	M.data.tooltip = {}
-	M.data.player_heroes = {}
 	M.data.choise = nil
 	M.data.wave = nil
 	M.data.necro = nil
@@ -678,7 +604,6 @@ function M.reset()
 	next_sync_at = 0
 	last_glyph_cnt = -1
 	next_warn_at = 0
-	stats_attempts, next_stats_at = 0, 0
 	stats_seen = false
 	bridge_by_name = false
 	bridge_panel = nil

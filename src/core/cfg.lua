@@ -23,7 +23,6 @@ M.v = {
 		glyph = true,
 		orb_progress = true,
 		stats_cdr = true,
-		fow_inspect = false,
 		lethal_hud = true,
 		farm_hud = true,
 		icon_size = 22,
@@ -109,7 +108,6 @@ M.v = {
 		match = true,
 		shop_only = false,
 		lobby_scout = true,
-		lobby_scout_builds = false,
 		scale = 100,
 	},
 	items = {
