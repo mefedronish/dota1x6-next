@@ -116,8 +116,11 @@ local function project_above(unit, extra_z)
 	return scr
 end
 
-local function ab_ready_learned(me, name)
+local function ab_ready_learned(me, name, fallback)
 	local ab = NPC.GetAbility(me, name)
+	if ab == nil and fallback ~= nil then
+		ab = NPC.GetAbility(me, fallback)
+	end
 	if ab == nil or Ability.GetLevel(ab) <= 0 or not Ability.IsReady(ab) then
 		return nil
 	end
@@ -216,7 +219,7 @@ end
 
 function M.calc_ult_damage(me, target, hero_name, ab, opts)
 	if me == nil or target == nil or ab == nil then return nil, nil, false end
-	if not Entity.IsAlive(target) or Entity.IsDormant(target) or NPC.IsIllusion(target) then
+	if not Entity.IsAlive(target) or Entity.IsDormant(target) or (NPC.IsIllusion(target) and not NPC.HasModifier(target, "modifier_test_hero_custom")) then
 		return nil, nil, false
 	end
 
@@ -455,31 +458,31 @@ end
 
 local HERO_HANDLERS = {
 	npc_dota_hero_axe = function(me, c)
-		local ab = ab_ready_learned(me, "axe_culling_blade_custom")
+		local ab = ab_ready_learned(me, "axe_culling_blade_custom", "axe_culling_blade")
 		if ab == nil then return end
 		draw_ult_badges(me, c, "npc_dota_hero_axe", ab, "KILL", nil, false)
 	end,
 
 	npc_dota_hero_antimage = function(me, c)
-		local ab = ab_ready_learned(me, "antimage_mana_void_custom")
+		local ab = ab_ready_learned(me, "antimage_mana_void_custom", "antimage_mana_void")
 		if ab == nil then return end
 		draw_ult_badges(me, c, "npc_dota_hero_antimage", ab, "KILL", nil, false)
 	end,
 
 	npc_dota_hero_zuus = function(me, c)
-		local ab = ab_ready_learned(me, "zuus_thundergods_wrath_custom")
+		local ab = ab_ready_learned(me, "zuus_thundergods_wrath_custom", "zuus_thundergods_wrath")
 		if ab == nil then return end
 		draw_ult_badges(me, c, "npc_dota_hero_zuus", ab, "ULT KILL", nil, true)
 	end,
 
 	npc_dota_hero_lina = function(me, c)
-		local ab = ab_ready_learned(me, "lina_laguna_blade_custom")
+		local ab = ab_ready_learned(me, "lina_laguna_blade_custom", "lina_laguna_blade")
 		if ab == nil then return end
 		draw_ult_badges(me, c, "npc_dota_hero_lina", ab, "KILL", nil, false)
 	end,
 
 	npc_dota_hero_sniper = function(me, c)
-		local ab = ab_ready_learned(me, "sniper_assassinate_custom")
+		local ab = ab_ready_learned(me, "sniper_assassinate_custom", "sniper_assassinate")
 		if ab == nil then return end
 		local max_r = combat.cast_range(ab, 3000) + (NPC.GetCastRangeBonus(me) or 0) + 200
 		draw_ult_badges(me, c, "npc_dota_hero_sniper", ab, "SNIPE", max_r, false)
@@ -517,7 +520,7 @@ local HERO_HANDLERS = {
 	end,
 
 	npc_dota_hero_terrorblade = function(me, c)
-		local ab = ab_ready_learned(me, "custom_terrorblade_sunder")
+		local ab = ab_ready_learned(me, "custom_terrorblade_sunder", "terrorblade_sunder")
 		if ab == nil then return end
 		local me_pct = (Entity.GetHealth(me) or 1) * 100 / math.max(1, Entity.GetMaxHealth(me) or 1)
 		if me_pct > 45 then return end

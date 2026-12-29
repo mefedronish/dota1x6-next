@@ -313,10 +313,8 @@ local function build_utility(v, api)
 	local orbs_deps = {}
 	local draft_deps = {}
 	local treas_deps = {}
-	local reroll_deps = {}
 	local gray_deps = {}
 	local illu_deps = {}
-	local reroll_btn = nil
 
 	local function sync()
 		local on = v.core.enabled and v.utility.enabled
@@ -331,13 +329,10 @@ local function build_utility(v, api)
 		for i = 1, #draft_deps do draft_deps[i]:Disabled(not dr_on) end
 		local tr_on = on and v.utility.treasure
 		for i = 1, #treas_deps do treas_deps[i]:Disabled(not tr_on) end
-		local rr_on = on and v.utility.reroll
-		for i = 1, #reroll_deps do reroll_deps[i]:Disabled(not rr_on) end
 		local gp_on = on and v.utility.gray_autopick
 		for i = 1, #gray_deps do gray_deps[i]:Disabled(not gp_on) end
 		local il_on = on and v.utility.illusion_farm
 		for i = 1, #illu_deps do illu_deps[i]:Disabled(not il_on) end
-		if reroll_btn then reroll_btn:Disabled(not rr_on) end
 	end
 
 	local w_en = cfg.switch(g_main, v.utility, "enabled", "x6_ut_enable", true, "\u{f0ad}", "x6_ut_enable_tip", sync)
@@ -381,16 +376,6 @@ local function build_utility(v, api)
 	local g_draft = cfg.gear(w_draft, "x6_ut_draft_gear")
 	draft_deps[#draft_deps + 1] = cfg.multi_select_order(g_draft, v.utility, "draft_heroes", "x6_ut_draft_heroes", util.DRAFT_ITEMS, true, "x6_ut_draft_heroes_tip")
 	draft_deps[#draft_deps + 1] = cfg.slider(g_draft, v.utility, "draft_delay", "x6_ut_draft_delay", 0.1, 3.0, 0.6, "%.1f s", "\u{f2f2}", "x6_ut_draft_delay_tip")
-
-	local w_reroll = cfg.switch(g_spec, v.utility, "reroll", "x6_ut_reroll", false, "\u{f05b}", "x6_ut_reroll_tip", sync)
-	w_reroll:Unsafe(true)
-	deps[#deps + 1] = w_reroll
-	local g_reroll = cfg.gear(w_reroll, "x6_ut_reroll_gear")
-	reroll_deps[#reroll_deps + 1] = cfg.switch(g_reroll, v.utility, "reroll_smart_legen", "x6_ut_reroll_smart_legen", true, "\u{f0e7}", "x6_ut_reroll_smart_legen_tip")
-
-	reroll_btn = cfg.button(g_spec, "x6_ut_reroll_open_ui", function()
-		util.toggle_sniper_ui()
-	end, "\u{f0cb}", "x6_ut_reroll_open_ui_tip")
 
 	local gray_keys = {
 		"x6_ut_gray_none", "x6_ut_gray_damage", "x6_ut_gray_health", "x6_ut_gray_mana",

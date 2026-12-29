@@ -38,6 +38,7 @@ local UV_ONE = Vec2(1, 1)
 local EXACT_PARTICLES = {
 	gray_drop = {
 		cat = "orbs",
+		orb_bar = 1,
 		lbl = "x6_fow_lbl_gray",
 		glyph = "\u{f111}",
 		r = 175, g = 180, b = 190,
@@ -48,6 +49,7 @@ local EXACT_PARTICLES = {
 	},
 	blue_drop = {
 		cat = "orbs",
+		orb_bar = 2,
 		lbl = "x6_fow_lbl_blue",
 		glyph = "\u{f111}",
 		r = 75, g = 165, b = 255,
@@ -58,6 +60,7 @@ local EXACT_PARTICLES = {
 	},
 	purple_drop = {
 		cat = "orbs",
+		orb_bar = 3,
 		lbl = "x6_fow_lbl_purple",
 		glyph = "\u{f111}",
 		r = 185, g = 95, b = 255,
@@ -608,6 +611,7 @@ local ST = {
 	enemy_by_pid = {},
 	has_match_enemies = false,
 	last_net_ver = -1,
+	last_orb_net_ver = -1,
 	next_enemy_scan = 0,
 	next_cp_prune = 0,
 	next_ward_scan = 0,
@@ -615,6 +619,7 @@ local ST = {
 	next_act_scan = 0,
 	ward_state = {},
 	act_state = {},
+	orb_grew = {},
 	voice_alerts = {},
 	bounty_alert = nil,
 	gank_names = nil,
@@ -646,16 +651,12 @@ end
 local function get_hero_icon(unit_name)
 	if type(unit_name) ~= "string" or unit_name == "" then return 0 end
 	local cached = hero_icons[unit_name]
-	if cached ~= nil then return cached end
+	if cached ~= nil and cached > 0 then return cached end
 	local h = Render.LoadImage("panorama/images/heroes/icons/" .. unit_name .. "_png.vtex_c")
 	if h ~= nil and h > 0 then
-		local sz = Render.ImageSize(h)
-		if sz ~= nil and sz.x > 0 then
-			hero_icons[unit_name] = h
-			return h
-		end
+		hero_icons[unit_name] = h
+		return h
 	end
-	hero_icons[unit_name] = 0
 	return 0
 end
 
@@ -696,6 +697,7 @@ local function clear_all()
 	ST.enemy_by_pid = {}
 	ST.has_match_enemies = false
 	ST.last_net_ver = -1
+	ST.last_orb_net_ver = -1
 	ST.next_enemy_scan = 0
 	ST.next_cp_prune = 0
 	ST.next_ward_scan = 0
@@ -704,6 +706,7 @@ local function clear_all()
 	ST.deleted_wards = {}
 	ST.ward_click = false
 	ST.act_state = {}
+	ST.orb_grew = {}
 	ST.voice_alerts = {}
 	ST.bounty_alert = nil
 	ST.smoke_until = 0
@@ -740,7 +743,7 @@ local function scan_match_enemies(now)
 	local heroes = ctx.all_heroes
 	for i = 1, #heroes do
 		local h = heroes[i]
-		if h ~= nil and Entity.IsEntity(h) and not ctx.is_mk_soldier(h) and not NPC.IsIllusion(h) then
+		if h ~= nil and Entity.IsEntity(h) and not ctx.is_mk_soldier(h) and not ctx.is_illusion(h) then
 			local team = Entity.GetTeamNum(h)
 			if my_team >= 2 and team ~= nil and team >= 2 and team ~= my_team then
 				local uname = NPC.GetUnitName(h)
@@ -749,6 +752,10 @@ local function scan_match_enemies(now)
 					has = true
 					eh_n = eh_n + 1
 					eheroes[eh_n] = h
+					local pid = Hero.GetPlayerID(h)
+					if pid ~= nil and pid >= 0 and pid ~= ctx.me_pid then
+						ST.enemy_by_pid[pid] = { unit = uname, hero = h }
+					end
 				end
 			end
 		end
@@ -764,7 +771,7 @@ local function scan_match_enemies(now)
 			local pt = Entity.GetTeamNum(p)
 			if pid ~= nil and pid >= 0 and pid ~= ctx.me_pid
 				and h ~= nil and Entity.IsEntity(h) and ctx.me ~= nil
-				and not ctx.is_mk_soldier(h) and not NPC.IsIllusion(h)
+				and not ctx.is_mk_soldier(h) and not ctx.is_illusion(h)
 				and pt ~= nil and pt >= 2 and my_team >= 2 and pt ~= my_team
 				and Entity.GetTeamNum(h) == pt and not Entity.IsSameTeam(h, ctx.me)
 				and Hero.GetPlayerID(h) == pid then
@@ -772,7 +779,9 @@ local function scan_match_enemies(now)
 				if type(uname) == "string" and uname ~= "" then
 					map[uname] = true
 					has = true
-					ST.enemy_by_pid[pid] = { unit = uname, hero = h }
+					if ST.enemy_by_pid[pid] == nil then
+						ST.enemy_by_pid[pid] = { unit = uname, hero = h }
+					end
 				end
 			end
 		end
@@ -964,10 +973,14 @@ local function commit_marker(spec, pos, p_index, explicit_hero)
 			m.y = pos.y
 			m.z = z
 			m.pos = wpos
-			m.created_t = now
+			if not m.orb_ask then
+				m.created_t = now
+			end
 			m.expire_t = now + ttl
 			m.countdown_end = spec.countdown and (now + spec.countdown) or 0
 			m.mm_size = spec.mm_size or 700
+			m.orb_bar = (hero_unit == nil) and spec.orb_bar or nil
+			m.orb_ask = (hero_unit == nil and spec.orb_bar ~= nil) or false
 			if hero_unit ~= nil then
 				m.hero_unit = hero_unit
 				m.hero_icon = get_hero_icon(hero_unit)
@@ -1017,6 +1030,8 @@ local function commit_marker(spec, pos, p_index, explicit_hero)
 	slot.hero_unit = hero_unit
 	slot.hero_icon = hero_unit and get_hero_icon(hero_unit) or 0
 	slot.mm_size = spec.mm_size or 700
+	slot.orb_bar = (hero_unit == nil) and spec.orb_bar or nil
+	slot.orb_ask = (hero_unit == nil and spec.orb_bar ~= nil) or false
 	slot.p_index = nil
 
 	if spec.track_destroy and p_index ~= nil then
@@ -1092,12 +1107,37 @@ end
 local PNAME_CACHE = {}
 local PNAME_CACHE_N = 0
 
+local add_ward
+
 function M.on_particle_create(data)
 	local fc = cfg.v.fow
 	if not fc.enabled or data == nil or data.index == nil then return end
 
 	local pname = extract_pname(data)
 	if pname == nil then return end
+
+	-- FoW ward placement particle adapted from yadobivayu (1x6_ward_minimap.lua)
+	if fc.wards and pname:find("hero_capture_icon_ward", 1, true) ~= nil then
+		local now = get_now()
+		local ent = data.entity
+		if (ent == nil or not Entity.IsEntity(ent)) and data.entity_id ~= nil then
+			ent = Entity.Get(data.entity_id)
+		end
+		if ent ~= nil and Entity.IsEntity(ent) then
+			if ctx.me ~= nil and Entity.IsSameTeam(ent, ctx.me) then return end
+			local epos = Entity.GetAbsOrigin(ent)
+			if is_valid_pos(epos) then
+				local kind = (NPC.GetUnitName(ent) == "npc_dota_sentry_wards") and "sen" or "obs"
+				add_ward(kind, epos.x, epos.y, epos.z, nil, kind == "obs" and 360 or 480, kind == "obs" and 1600 or 1000, false, now)
+				return
+			end
+		end
+		local rec = { ward_fow = true, start_t = now, ent = ent, entity_id = data.entity_id }
+		set_watch_cp(data.index, rec)
+		set_watch_ent(data.index, rec)
+		sync_gates()
+		return
+	end
 
 	local spec = EXACT_PARTICLES[pname]
 	if spec == nil then
@@ -1186,6 +1226,21 @@ function M.on_particle_update(data)
 	if ST.watch_cp_count == 0 or data == nil then return end
 	local rec = ST.watch_cp[data.index]
 	if rec == nil then return end
+	if rec.ward_fow then
+		if data.controlPoint ~= 0 or not is_valid_pos(data.position) then return end
+		local ent = rec.ent
+		if (ent == nil or not Entity.IsEntity(ent)) and rec.entity_id ~= nil then
+			ent = Entity.Get(rec.entity_id)
+		end
+		if ent ~= nil and Entity.IsEntity(ent) and ctx.me ~= nil and Entity.IsSameTeam(ent, ctx.me) then
+			pop_watch(data.index)
+			return
+		end
+		local kind = (ent ~= nil and Entity.IsEntity(ent) and NPC.GetUnitName(ent) == "npc_dota_sentry_wards") and "sen" or "obs"
+		add_ward(kind, data.position.x, data.position.y, data.position.z, nil, kind == "obs" and 360 or 480, kind == "obs" and 1600 or 1000, false, get_now())
+		pop_watch(data.index)
+		return
+	end
 	local want_cp = rec.spec.cp_pos or 0
 	if data.controlPoint ~= want_cp then return end
 	pop_watch_cp(data.index)
@@ -1208,6 +1263,23 @@ function M.on_particle_update_entity(data)
 	local cp = data.controlPoint
 	local ent = data.entity
 	local solo_dbg = cfg.v.core.debug and not ST.has_match_enemies
+
+	if rec.ward_fow then
+		if ent ~= nil and Entity.IsEntity(ent) then
+			if ctx.me ~= nil and Entity.IsSameTeam(ent, ctx.me) then
+				pop_watch(data.index)
+				return
+			end
+			local epos = Entity.GetAbsOrigin(ent)
+			if is_valid_pos(epos) then
+				local kind = (NPC.GetUnitName(ent) == "npc_dota_sentry_wards") and "sen" or "obs"
+				add_ward(kind, epos.x, epos.y, epos.z, nil, kind == "obs" and 360 or 480, kind == "obs" and 1600 or 1000, false, get_now())
+				pop_watch(data.index)
+				return
+			end
+		end
+		return
+	end
 
 	if ent ~= nil and Entity.IsEntity(ent) and Entity.IsHero(ent) and ctx.is_mk_soldier(ent) then
 		if rec.marker ~= nil then remove_marker(rec.marker) end
@@ -1295,7 +1367,7 @@ local function is_ward_suppressed(kind, x, y, now)
 	return false
 end
 
-local function add_ward(kind, x, y, z, hero_unit, ttl, radius, is_zone, now)
+add_ward = function(kind, x, y, z, hero_unit, ttl, radius, is_zone, now)
 	if is_ward_suppressed(kind, x, y, now) then return end
 	local wards = ST.wards
 	for i = 1, #wards do
@@ -1486,11 +1558,14 @@ end
 
 local function update_activity(c, now)
 	ST.next_act_scan = now + 0.50
-	if cfg.v.fow.activity then
+	ST.last_orb_net_ver = net.version
+	local do_act = cfg.v.fow.activity
+	if do_act or cfg.v.fow.orbs then
 		local sp = net.data.spectator_points
 		local nw = net.data.networth
 		if type(sp) ~= "table" then
 			ST.act_state = {}
+			ST.orb_grew = {}
 			ST.bounty_alert = nil
 		else
 			for pid, info in pairs(ST.enemy_by_pid) do
@@ -1503,19 +1578,22 @@ local function update_activity(c, now)
 				local hidden = valid and Entity.IsDormant(h)
 				local pts = sp[key]
 				local w = type(pts) == "table" and (tonumber(pts.white) or 0) or 0
+				local wmax = type(pts) == "table" and (tonumber(pts.max_w) or 0) or 0
 				local b = type(pts) == "table" and (tonumber(pts.blue) or 0) or 0
 				local bmax = type(pts) == "table" and (tonumber(pts.max) or 0) or 0
 				local p = type(pts) == "table" and (tonumber(pts.purple) or 0) or 0
+				local pmax = type(pts) == "table" and (tonumber(pts.max_p) or 0) or 0
 
 				local st = ST.act_state[pid]
-				if not valid or not alive or type(pts) ~= "table" or pts.blue == nil then
+				if not valid or elim or type(pts) ~= "table" or pts.blue == nil then
 					ST.act_state[pid] = nil
+					ST.orb_grew[pid] = nil
 					if ST.bounty_alert ~= nil and ST.bounty_alert.pid == pid then
 						ST.bounty_alert = nil
 					end
 				elseif st == nil then
 					ST.act_state[pid] = {
-						w = w, b = b, bmax = bmax, p = p,
+						w = w, wmax = wmax, b = b, bmax = bmax, p = p, pmax = pmax,
 						seeded = true,
 						last_gain_t = now,
 						last_vis_t = hidden and 0 or now,
@@ -1524,29 +1602,44 @@ local function update_activity(c, now)
 					}
 				else
 					st.unit = info.unit or st.unit
-					local dw = w - st.w
-					local wrapped = b < st.b and (st.bmax or 0) > 0
-					local db_eff = b >= st.b and (b - st.b) or (b + math.max(0, (st.bmax or 0) - st.b))
-					if dw > 0 or db_eff > 0 or wrapped or p ~= st.p then
-						st.last_gain_t = now
-						st.gank_alert = false
-						if st.seeded and hidden and alive then
-							if db_eff >= 45 then
-								ST.bounty_alert = { pid = pid, lbl = "x6_fow_alert_boss", unit = st.unit, until_t = now + 6.0 }
-							elseif dw >= 15 and db_eff == 0 then
-								ST.bounty_alert = { pid = pid, lbl = "x6_fow_alert_bounty", unit = st.unit, until_t = now + 6.0 }
+					-- Fog orb owner attribution via spectator_points max growth adapted from yadobivayu (1x6_orb_tracker.lua)
+					if wmax > (st.wmax or 0) or bmax > (st.bmax or 0) or pmax > (st.pmax or 0) then
+						local og = ST.orb_grew[pid]
+						if og == nil then
+							og = {}
+							ST.orb_grew[pid] = og
+						end
+						if wmax > (st.wmax or 0) then og[1] = now end
+						if bmax > (st.bmax or 0) then og[2] = now end
+						if pmax > (st.pmax or 0) then og[3] = now end
+					end
+					if do_act and alive then
+						local dw = w - st.w
+						local wrapped = b < st.b and (st.bmax or 0) > 0
+						local db_eff = b >= st.b and (b - st.b) or (b + math.max(0, (st.bmax or 0) - st.b))
+						if dw > 0 or db_eff > 0 or wrapped or p ~= st.p then
+							st.last_gain_t = now
+							st.gank_alert = false
+							if st.seeded and hidden and alive then
+								if db_eff >= 45 then
+									ST.bounty_alert = { pid = pid, lbl = "x6_fow_alert_boss", unit = st.unit, until_t = now + 6.0 }
+								elseif dw >= 15 and db_eff == 0 then
+									ST.bounty_alert = { pid = pid, lbl = "x6_fow_alert_bounty", unit = st.unit, until_t = now + 6.0 }
+								end
 							end
 						end
-					end
-					if not hidden then
-						st.last_vis_t = now
+						if not hidden then
+							st.last_vis_t = now
+							st.gank_alert = false
+						elseif alive and c.dota_time >= 60 and (now - st.last_gain_t) >= 14.0 and (now - st.last_vis_t) >= 10.0 then
+							st.gank_alert = true
+						else
+							st.gank_alert = false
+						end
+					elseif do_act then
 						st.gank_alert = false
-					elseif alive and c.dota_time >= 60 and (now - st.last_gain_t) >= 14.0 and (now - st.last_vis_t) >= 10.0 then
-						st.gank_alert = true
-					else
-						st.gank_alert = false
 					end
-					st.w, st.b, st.bmax, st.p = w, b, bmax, p
+					st.w, st.wmax, st.b, st.bmax, st.p, st.pmax = w, wmax, b, bmax, p, pmax
 				end
 			end
 		end
@@ -1676,7 +1769,7 @@ function M.on_update(c)
 		for i = 1, #ST.wards do ST.wards[i] = nil end
 	end
 
-	if (fc.activity or fc.voice_radius) and now >= ST.next_act_scan then
+	if (fc.activity or fc.orbs or fc.voice_radius) and (now >= ST.next_act_scan or net.version ~= ST.last_orb_net_ver) then
 		update_activity(c, now)
 	end
 
@@ -1717,6 +1810,82 @@ function M.on_update(c)
 				end
 				markers[n] = nil
 				n = n - 1
+			elseif m.orb_ask and (now - m.created_t) >= 0.70 then
+				-- Fog orb owner attribution adapted from yadobivayu (1x6_orb_tracker.lua)
+				local ambig = false
+				for j = 1, n do
+					if j ~= i then
+						local other = markers[j]
+						if other.orb_bar == m.orb_bar and math.abs(other.created_t - m.created_t) < 0.85
+							and dist2d_sq(other.x, other.y, m.x, m.y) > 90000 then
+							ambig = true
+							break
+						end
+					end
+				end
+				local owner = nil
+				if not ambig then
+					local found = nil
+					for pid, info in pairs(ST.enemy_by_pid) do
+						local og = ST.orb_grew[pid]
+						local gt = og and og[m.orb_bar]
+						local h = info.hero
+						if gt ~= nil and h ~= nil and Entity.IsEntity(h)
+							and gt >= m.created_t - 0.15 and gt <= m.created_t + 2.20 then
+							local near_ok = Entity.IsDormant(h) or not Entity.IsAlive(h)
+							if not near_ok then
+								local hx, hy = Entity.GetAbsOriginXYZ(h)
+								near_ok = dist2d_sq(hx, hy, m.x, m.y) <= 810000
+							end
+							if near_ok then
+								if found ~= nil then
+									found = nil
+									break
+								end
+								found = info
+							end
+						end
+					end
+					owner = found
+				end
+				if owner ~= nil then
+					m.orb_ask = false
+					if cfg.v.core.debug then
+						local eb_n, og_n, sp_n = 0, 0, 0
+						for _ in pairs(ST.enemy_by_pid) do eb_n = eb_n + 1 end
+						for _ in pairs(ST.orb_grew) do og_n = og_n + 1 end
+						if type(net.data.spectator_points) == "table" then
+							for _ in pairs(net.data.spectator_points) do sp_n = sp_n + 1 end
+						end
+						log.info("fow orb owner", { bar = m.orb_bar or 0, owner = owner.unit or "?", ambig = ambig, eb = eb_n, og = og_n, sp = sp_n })
+					end
+					if not Entity.IsAlive(owner.hero) then
+						clear_destroy_ref(m)
+						if i ~= n then
+							markers[i] = markers[n]
+						end
+						markers[n] = nil
+						n = n - 1
+					else
+						m.hero_unit = owner.unit
+						m.hero_icon = get_hero_icon(owner.unit)
+						i = i + 1
+					end
+				else
+					if ambig or (now - m.created_t) > 2.20 then
+						m.orb_ask = false
+						if cfg.v.core.debug then
+							local eb_n, og_n, sp_n = 0, 0, 0
+							for _ in pairs(ST.enemy_by_pid) do eb_n = eb_n + 1 end
+							for _ in pairs(ST.orb_grew) do og_n = og_n + 1 end
+							if type(net.data.spectator_points) == "table" then
+								for _ in pairs(net.data.spectator_points) do sp_n = sp_n + 1 end
+							end
+							log.info("fow orb owner", { bar = m.orb_bar or 0, owner = "none", ambig = ambig, eb = eb_n, og = og_n, sp = sp_n })
+						end
+					end
+					i = i + 1
+				end
 			else
 				i = i + 1
 			end

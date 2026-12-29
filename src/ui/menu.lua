@@ -398,6 +398,7 @@ local function build_hero(v, page, spec)
 		deps[#deps + 1] = w_tft
 	elseif spec.id == "enigma" then
 		local og = get_opts()
+		deps[#deps + 1] = add_w(h_slider(og, tbl, pfx, "q_leg_stacks", "x6_en_q_leg_stacks", 1, 12, "%d", "\u{f0e7}", "x6_en_q_leg_stacks_tip"))
 		deps[#deps + 1] = add_w(h_switch(og, tbl, pfx, "micro_eidolons", "x6_en_micro", "\u{f0c0}"))
 		local w_ef = add_w(h_switch(og, tbl, pfx, "eidolon_farm", "x6_en_eidolon_farm", "\u{f1bb}", "x6_en_eidolon_farm_tip"))
 		deps[#deps + 1] = w_ef

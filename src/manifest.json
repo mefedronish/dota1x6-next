@@ -1,6 +1,6 @@
 {
   "version": "0.5",
-  "build": 8,
+  "build": 19,
   "output": "dist/dota1x6_next.lua",
   "deploy_target": "scripts/dota1x6_next.lua",
   "entry": "main",
@@ -128,10 +128,6 @@
     {
       "id": "features.chain_control",
       "path": "src/features/chain_control.lua"
-    },
-    {
-      "id": "features.purple_db",
-      "path": "src/features/purple_db.lua"
     },
     {
       "id": "features.utility",

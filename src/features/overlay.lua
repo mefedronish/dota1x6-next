@@ -188,9 +188,13 @@ local drag = { active = false, dx = 0, dy = 0 }
 
 local enemy_inv_sig = {}
 local enemy_ps_track = {}
+local ab_cd_end = {}
+local ab_phase = {}
 local logged_inventory = false
 local last_options = -1
+local next_diag_t = 0
 
+local C_WHITE_ORB = Color(210, 215, 224, 255)
 local C_BLUE_ORB = Color(85, 175, 255, 255)
 local C_PURPLE_ORB = Color(195, 115, 255, 255)
 local C_CDR_TXT = Color(125, 225, 195, 255)
@@ -270,6 +274,8 @@ local function get_enemy_slot(idx)
 	slot = {
 		hero = nil,
 		pid = -1,
+		orb_white = 0,
+		orb_max_w = 0,
 		orb_blue = 0,
 		orb_max_b = 0,
 		orb_purple = 0,
@@ -279,7 +285,7 @@ local function get_enemy_slot(idx)
 		ab_count = 0,
 		it_count = 0,
 		meta_count = 0,
-		meta_parts = { {}, {}, {}, {} },
+		meta_parts = { {}, {}, {}, {}, {} },
 		abilities = {},
 		items = {},
 	}
@@ -313,12 +319,37 @@ local function get_enemy_slot(idx)
 	return slot
 end
 
-local function cooldown(ab, charges)
+-- Enemy ability CD fallback adapted from yadobivayu (ulib/cooldowns.lua)
+local function cooldown(ab, charges, now, cdr_pct)
+	now = now or GameRules.GetGameTime()
 	local cd = Ability.GetCooldown(ab) or 0
 	local length = Ability.GetCooldownLength(ab) or 0
+	local ab_idx = Entity.GetIndex(ab)
+	if ab_idx ~= nil then
+		if cd > 0.05 then
+			ab_cd_end[ab_idx] = now + cd
+			ab_phase[ab_idx] = nil
+		else
+			if Ability.IsInAbilityPhase(ab) then
+				ab_phase[ab_idx] = now
+			elseif ab_phase[ab_idx] ~= nil then
+				if (now - ab_phase[ab_idx]) <= 0.6 and length > 0 then
+					ab_cd_end[ab_idx] = now + length * (1 - (cdr_pct or 0) * 0.01)
+				end
+				ab_phase[ab_idx] = nil
+			end
+		end
+	end
 	if cd <= 0.05 and charges == 0 then
 		local restore = Ability.ChargeRestoreTimeRemaining(ab) or 0
 		if restore > 0.05 then return restore, math.max(restore, length) end
+	end
+	if ab_idx ~= nil and cd <= 0.05 and ab_cd_end[ab_idx] ~= nil then
+		if ab_cd_end[ab_idx] > now then
+			cd = ab_cd_end[ab_idx] - now
+		else
+			ab_cd_end[ab_idx] = nil
+		end
 	end
 	if cd <= 0.05 and length > 0 and (not charges or charges == 0) and not Ability.IsReady(ab) then
 		local elapsed = Ability.SecondsSinceLastUse(ab)
@@ -340,7 +371,7 @@ local function set_status(dst, ab, mana, charges, cd, length)
 	dst.ch_txt = charges > 0 and tostring(charges) or ""
 end
 
-local function scan_abilities(slot, h, mana)
+local function scan_abilities(slot, h, mana, now)
 	local count = 0
 	for idx = 0, 23 do
 		local ab = NPC.GetAbilityByIndex(h, idx)
@@ -353,7 +384,7 @@ local function scan_abilities(slot, h, mana)
 			local charges, cd, length = 0, 0, 0
 			if lvl > 0 then
 				charges = Ability.GetCurrentCharges(ab) or 0
-				cd, length = cooldown(ab, charges)
+				cd, length = cooldown(ab, charges, now, slot.cdr_pct)
 			end
 			local visible = lvl == 0 and not locked and not innate
 			if lvl > 0 then
@@ -396,7 +427,7 @@ local function scan_items(slot, h, mana, show, now)
 				dst.is_neutral = idx == 16
 				local has_ch = Item.RequiresCharges(it) or Item.IsStackable(it)
 				local charges = has_ch and (Item.GetCurrentCharges(it) or 0) or 0
-				set_status(dst, it, mana, charges, cooldown(it))
+				set_status(dst, it, mana, charges, cooldown(it, charges, now, slot.cdr_pct))
 			end
 		end
 	end
@@ -450,15 +481,17 @@ local function update_enemies(ctx, ov)
 			local pkey = tostring(pid)
 			local spt = (pid >= 0 and type(sp_tbl) == "table") and sp_tbl[pkey] or nil
 			if type(spt) == "table" then
+				slot.orb_white = tonumber(spt.white) or 0
+				slot.orb_max_w = tonumber(spt.max_w) or 0
 				slot.orb_blue = tonumber(spt.blue) or 0
 				slot.orb_max_b = tonumber(spt.max) or 0
 				slot.orb_purple = tonumber(spt.purple) or 0
 				slot.orb_max_p = tonumber(spt.max_p) or 0
 			else
-				slot.orb_blue, slot.orb_max_b, slot.orb_purple, slot.orb_max_p = 0, 0, 0, 0
+				slot.orb_white, slot.orb_max_w, slot.orb_blue, slot.orb_max_b, slot.orb_purple, slot.orb_max_p = 0, 0, 0, 0, 0, 0
 			end
 			local mana = NPC.GetMana(h) or 0
-			slot.ab_count = show_ab and scan_abilities(slot, h, mana) or 0
+			slot.ab_count = show_ab and scan_abilities(slot, h, mana, ctx.now) or 0
 			slot.it_count = 0
 			local sig = (show_it or ov.stats_cdr) and scan_items(slot, h, mana, show_it, ctx.now) or 0
 			local live_cr = ov.stats_cdr and math.max(0, math.floor((NPC.GetCastRangeBonus(h) or 0) + 0.5)) or 0
@@ -517,6 +550,12 @@ local function update_enemies(ctx, ov)
 			end
 			local mn = 0
 			if ov.orb_progress then
+				if slot.orb_max_w > 0 then
+					mn = mn + 1
+					local mp = slot.meta_parts[mn]
+					mp.txt = string.format("W:%d/%d", slot.orb_white, slot.orb_max_w)
+					mp.col = C_WHITE_ORB
+				end
 				if slot.orb_max_b > 0 then
 					mn = mn + 1
 					local mp = slot.meta_parts[mn]
@@ -548,6 +587,19 @@ local function update_enemies(ctx, ov)
 		end
 	end
 	enemy_count = count
+	if cfg.v.core.debug and ctx.now >= next_diag_t then
+		next_diag_t = ctx.now + 8.0
+		log.info("overlay diag", {
+			en = #enemies,
+			vis = count,
+			ab0 = count > 0 and enemy_pool[1].ab_count or 0,
+			it0 = count > 0 and enemy_pool[1].it_count or 0,
+			meta0 = count > 0 and enemy_pool[1].meta_count or 0,
+			ab = show_ab,
+			it = show_it,
+			orb = ov.orb_progress,
+		})
+	end
 end
 
 local function ensure_team_entry(team)
@@ -1008,7 +1060,7 @@ local function draw_glyph_panel(ctx)
 	end
 end
 
-local meta_widths = { 0, 0, 0, 0 }
+local meta_widths = { 0, 0, 0, 0, 0 }
 
 local function draw_meta_strip(entry, cx, top_y)
 	local pn = entry.meta_count
@@ -1126,8 +1178,11 @@ function M.on_game_end()
 	team_map = {}
 	enemy_inv_sig = {}
 	enemy_ps_track = {}
+	ab_cd_end = {}
+	ab_phase = {}
 	logged_inventory = false
 	last_options = -1
+	next_diag_t = 0
 	ability_icons = {}
 	hero_icons = {}
 	item_icons.clear()

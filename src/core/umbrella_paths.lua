@@ -90,7 +90,6 @@ local groups = {
 	{ "Miscellaneous", "Other", "Show Roles", "Main", "Show Roles" },
 	{ "Miscellaneous", "Other", "Social Feed", "Main", "Social Feed Messages" },
 	{ "Info Screen", "Main", "Aggro Drawer", "Main", "Aggro Drawer", "On Ally", "Sound" },
-	{ "Info Screen", "Main", "Camera", "Main", "Camera Settings" },
 	{ "Info Screen", "Main", "Experience ESP", "Main", "Experience ESP", "Experience ESP" },
 	{ "Info Screen", "Main", "Heroes Overlay", "Main", "Bars Overlay", "Custom Bars", "Draw Mana", "Experience", "HP Background" },
 	{ "Info Screen", "Main", "Heroes Overlay", "Main", "Extra Settings" },

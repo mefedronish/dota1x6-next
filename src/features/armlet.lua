@@ -2,6 +2,7 @@ local cfg = use("core.cfg")
 local umbrella = use("core.umbrella")
 local log = use("core.log")
 local combat = use("heroes.combat_core")
+local dodger = use("features.dodger")
 
 local M = {
 	watching_anim = false,
@@ -47,6 +48,16 @@ local K = {
 		Enum.ModifierState.MODIFIER_STATE_MUTED,
 		Enum.ModifierState.MODIFIER_STATE_FROZEN,
 	},
+	-- Admiral's Rum & self-HP-cost ticks adapted from yadobivayu (armlet_abuse_1x6.lua)
+	RUM_MOD = "modifier_kunkka_innate_custom_damage",
+	RUM_TICKS = 6,
+	PAY_TICKS = {
+		{ mod = "modifier_custom_huskar_inner_fire_legendary", part = 0.08, dt = 1.0 },
+		{ mod = "modifier_lina_fiery_soul_custom_heal", part = 0.08, dt = 1.0 },
+		{ mod = "modifier_troll_warlord_battle_trance_custom_legendary", part = 0.04, dt = 1.0, first = 0.15 },
+		{ mod = "modifier_axe_berserkers_call_custom_legendary", part = 0.04, dt = 1.0 },
+		{ mod = "modifier_bloodseeker_bloodrage_custom", part = 0.02, dt = 0.5 },
+	},
 }
 
 local DP_OPTS = { predict_count = 2 }
@@ -80,6 +91,8 @@ local ST = {
 	events = {},
 	dots = {},
 	last_hit_by_key = {},
+	spell_casts = {},
+	dg_threats = {},
 }
 
 local function call_dp_predict(dp, me)
@@ -177,7 +190,34 @@ function M.on_unit_animation(data)
 	if not is_atk and type(data.sequenceName) == "string" then
 		is_atk = data.sequenceName:lower():find("attack", 1, true) ~= nil
 	end
-	if not is_atk or is_unit_disabled(u) then return end
+	if not is_atk then
+		-- Incoming enemy spell cast detection adapted from yadobivayu (armlet_abuse_1x6.lua)
+		if Entity.IsHero(u) and data.activity ~= nil and not is_unit_disabled(u) then
+			local ab = NPC.GetAbilityByActivity(u, data.activity)
+			if ab ~= nil and not Ability.IsPassive(ab, false) then
+				local d = combat.unit_dist(u, me)
+				local rng = math.max(combat.cast_range(ab, 600), 400) + (NPC.GetCastRangeBonus(u) or 0)
+				if d <= rng + 450 then
+					local ttf = NPC.GetTimeToFace(u, me) or 1
+					if d <= 550 or ttf <= 0.18 then
+						local now = GameRules.GetGameTime()
+						local cp = tonumber(data.castpoint) or (Ability.GetCastPoint(ab, true) or 0.25)
+						if cp < 0.02 or cp > 2.5 then cp = 0.25 end
+						local travel = math.min(0.60, d / 1400)
+						local dmg, kind = est_spell_dmg(ab, me)
+						ST.spell_casts[Entity.GetIndex(u)] = {
+							unit = u,
+							hit_t = now + cp + travel,
+							dmg = dmg,
+							kind = kind,
+						}
+					end
+				end
+			end
+		end
+		return
+	end
+	if is_unit_disabled(u) then return end
 
 	local d = combat.unit_dist(u, me)
 	local atk_rng = (NPC.GetAttackRange(u) or 150) + (NPC.GetAttackRangeBonus(u) or 0) + (NPC.GetHullRadius(u) or 24) + (NPC.GetHullRadius(me) or 24)
@@ -214,6 +254,10 @@ end
 function M.on_unit_animation_end(data)
 	if not M.watching_anim or data == nil or data.unit == nil then return end
 	local idx = Entity.GetIndex(data.unit)
+	local sc = ST.spell_casts[idx]
+	if sc ~= nil and (GameRules.GetGameTime() + 0.08) < sc.hit_t then
+		ST.spell_casts[idx] = nil
+	end
 	local sw = ST.swings[idx]
 	if sw == nil then return end
 	ST.swings[idx] = nil
@@ -517,6 +561,39 @@ local function collect_threats(me, ctx, hp, horizon, imm_win)
 		end
 	end
 
+	for idx, sc in pairs(ST.spell_casts) do
+		local u = sc.unit
+		local eta = sc.hit_t - now
+		if u == nil or not Entity.IsEntity(u) or not Entity.IsAlive(u) or is_unit_disabled(u) or eta < -0.05 then
+			ST.spell_casts[idx] = nil
+		elseif eta <= horizon then
+			if sc.kind == "phys" then p_phys = p_phys + sc.dmg
+			elseif sc.kind == "magic" then p_mag = p_mag + sc.dmg
+			else p_pure = p_pure + sc.dmg end
+			add_ev(sc.dmg, eta)
+		end
+	end
+
+	local dg_n = dodger.collect_armlet_threats(now, ST.dg_threats)
+	for j = 1, dg_n do
+		local dt = ST.dg_threats[j]
+		if dt.eta <= horizon then
+			local dup = false
+			for k = 1, #projs do
+				local p = projs[k]
+				if not p.is_atk and math.abs((p.hit_t - now) - dt.eta) <= 0.08 then
+					dup = true
+					break
+				end
+			end
+			if not dup then
+				if dt.kind == "phys" then p_phys = p_phys + dt.dmg
+				else p_mag = p_mag + dt.dmg end
+				add_ev(dt.dmg, dt.eta)
+			end
+		end
+	end
+
 	local dot_found = false
 	for k, dot in pairs(ST.dots) do
 		if now > dot.expires then
@@ -532,6 +609,85 @@ local function collect_threats(me, ctx, hp, horizon, imm_win)
 					p_pure = p_pure + dot.dmg
 					add_ev(dot.dmg, eta)
 					eta = eta + dot.period
+					hits = hits + 1
+				end
+			end
+		end
+	end
+
+	-- Admiral's Rum & self-HP-cost ticks adapted from yadobivayu (armlet_abuse_1x6.lua)
+	local m_rum = NPC.GetModifier(me, K.RUM_MOD)
+	if m_rum ~= nil then
+		local rem = (Modifier.GetDieTime(m_rum) or 0) - now
+		local dur = Modifier.GetDuration(m_rum) or 0
+		local stacks = Modifier.GetStackCount(m_rum) or 0
+		if rem > 0 and dur > 0 and stacks > 0 then
+			local step = dur / K.RUM_TICKS
+			local n_left = math.max(1, math.ceil(rem / step))
+			local tick_dmg = stacks / n_left
+			local eta = rem - math.floor(rem / step) * step
+			if eta < 0.02 then eta = step end
+			local hits = 0
+			while eta <= horizon and eta <= rem + 0.02 and hits < 6 do
+				p_pure = p_pure + tick_dmg
+				add_ev(tick_dmg, eta)
+				dot_found = true
+				eta = eta + step
+				hits = hits + 1
+			end
+		end
+	end
+
+	local max_hp = Entity.GetMaxHealth(me) or 0
+	if max_hp > 0 then
+		for j = 1, #K.PAY_TICKS do
+			local pt = K.PAY_TICKS[j]
+			local m_pt = NPC.GetModifier(me, pt.mod)
+			if m_pt ~= nil then
+				local ct = Modifier.GetCreationTime(m_pt)
+				local elapsed = (ct ~= nil and ct > 0) and math.max(0, now - ct) or 0
+				local first = pt.first or pt.dt
+				local eta = (elapsed < first) and (first - elapsed) or (pt.dt - ((elapsed - first) % pt.dt))
+				if eta < 0.01 then eta = pt.dt end
+				local hits = 0
+				while eta <= horizon and hits < 4 do
+					local pdmg = max_hp * pt.part
+					p_pure = p_pure + pdmg
+					add_ev(pdmg, eta)
+					dot_found = true
+					eta = eta + pt.dt
+					hits = hits + 1
+				end
+			end
+		end
+	end
+
+	-- Huskar Burning Spear DoT tick check
+	local m_bs = NPC.GetModifier(me, "modifier_custom_huskar_burning_spear_counter")
+		or NPC.GetModifier(me, "modifier_huskar_burning_spear_counter")
+	if m_bs ~= nil then
+		local bs_stk = Modifier.GetStackCount(m_bs) or 0
+		if bs_stk > 0 then
+			local bs_dmg = bs_stk * 16 * (NPC.GetMagicalArmorDamageMultiplier(me) or 0.75)
+			local bs_ct = Modifier.GetCreationTime(m_bs)
+			local elapsed = (bs_ct ~= nil and bs_ct > 0) and math.max(0, now - bs_ct) or 0
+			local eta = 1.0 - (elapsed % 1.0)
+			if eta < 0.02 then eta = 1.0 end
+			local covered = false
+			for j = 1, ev_n do
+				local ev = events[j]
+				if math.abs(ev.eta - eta) <= 0.12 and ev.dmg >= bs_dmg * 0.65 then
+					covered = true
+					break
+				end
+			end
+			if not covered then
+				local hits = 0
+				while eta <= horizon and hits < 2 do
+					p_mag = p_mag + bs_dmg
+					add_ev(bs_dmg, eta)
+					dot_found = true
+					eta = eta + 1.0
 					hits = hits + 1
 				end
 			end
@@ -699,7 +855,8 @@ function M.on_update(ctx)
 
 	if is_on then
 		local cd_ok = ramp_done or now >= ST.next_toggle_t
-		local want_check = has_threat and not ramping and cd_ok and hp <= max_useful_hp
+		local emerg_ramp = ramping and stacks >= 3 and (now - ST.last_on_t) >= 0.32
+		local want_check = has_threat and (not ramping or emerg_ramp) and (cd_ok or emerg_ramp) and hp <= max_useful_hp
 			and ((lethal_eta ~= nil and lethal_eta <= 0.85 + ping) or (hp <= eff_th and tot_dmg > 0))
 		if want_check then
 			local hp_base = math.max(1, hp - cur_gain)
@@ -720,6 +877,7 @@ function M.on_update(ctx)
 			end
 
 			local h_tog = hp_base
+			local h_tog_first = hp_base
 			local prev_ticks = 0
 			local min_hp_tog = hp_base
 			local tog_dies = false
@@ -736,10 +894,12 @@ function M.on_update(ctx)
 						h_tog = h_tog + (ticks - prev_ticks) * tick_gain
 						prev_ticks = ticks
 					end
-					h_tog = h_tog - ev.dmg * 1.08
+					local mult = seen_first and 1.08 or 1.02
+					h_tog = h_tog - ev.dmg * mult
 					if h_tog < min_hp_tog then min_hp_tog = h_tog end
 					if not seen_first then
 						seen_first = true
+						h_tog_first = h_tog
 						if h_tog <= 10 then first_ok = false end
 					end
 					if h_tog <= 15 then tog_dies = true end
@@ -751,11 +911,15 @@ function M.on_update(ctx)
 			local must_save_now = (die_stay_t ~= nil and min_eta ~= nil and die_stay_t <= min_eta + 0.08)
 				or (hp <= first_hit_dmg + 18)
 			local do_toggle = false
-			if safe_off and not tog_dies then
+			if emerg_ramp then
+				if must_save_now and safe_off and (first_ok or h_tog_first > 0) then
+					do_toggle = true
+				end
+			elseif safe_off and not tog_dies then
 				if die_stay_t ~= nil or end_hp_tog >= hp + 55 or hp <= math.min(eff_th, 170) then
 					do_toggle = true
 				end
-			elseif must_save_now and safe_off and first_ok then
+			elseif must_save_now and safe_off and (first_ok or h_tog_first > 0) then
 				do_toggle = true
 			end
 
@@ -834,6 +998,8 @@ function M.on_game_end()
 	for i = 1, #ST.events do ST.events[i] = nil end
 	ST.dots = {}
 	ST.last_hit_by_key = {}
+	ST.spell_casts = {}
+	for i = 1, #ST.dg_threats do ST.dg_threats[i] = nil end
 end
 
 return M

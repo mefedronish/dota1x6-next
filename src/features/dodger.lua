@@ -2292,6 +2292,85 @@ function M.on_draw(ctx)
 	end
 end
 
+function M.collect_armlet_threats(now, out)
+	local me = ST.hero
+	if me == nil or not Entity.IsEntity(me) or not Entity.IsAlive(me) then return 0 end
+	local mx, my = Entity.GetAbsOriginXYZ(me)
+	local hull = NPC.GetPaddedCollisionRadius(me) or 27
+	local phys_m = NPC.GetArmorDamageMultiplier(me) or 0.70
+	local mag_m = NPC.GetMagicalArmorDamageMultiplier(me) or 0.75
+	local n = 0
+	local function push(eta, phys)
+		if eta == nil or eta < 0 or eta > 1.2 then return end
+		n = n + 1
+		local slot = out[n]
+		if slot == nil then
+			slot = {}
+			out[n] = slot
+		end
+		slot.eta = eta
+		slot.dmg = 180 * (phys and phys_m or mag_m)
+		slot.kind = phys and "phys" or "magic"
+	end
+
+	local projs = ST.projs
+	for i = 1, #projs do
+		local p = projs[i]
+		if now <= p.expire_t and p.speed ~= nil and p.speed > 0 then
+			local dx = mx - p.x
+			local dy = my - p.y
+			local d = math.sqrt(dx * dx + dy * dy)
+			push(d / p.speed, p.phys)
+		end
+	end
+	local lins = ST.lins
+	for i = 1, #lins do
+		local lp = lins[i]
+		if now <= lp.expire_t and lp.threat and lp.speed ~= nil and lp.speed > 0 then
+			local elapsed = now - lp.start_t
+			local hx = lp.ox + lp.vx * elapsed
+			local hy = lp.oy + lp.vy * elapsed
+			local proj = (mx - hx) * lp.dx + (my - hy) * lp.dy
+			if proj >= -lp.r then
+				push(math.max(0, proj / lp.speed), lp.phys)
+			end
+		end
+	end
+	local aoes = ST.aoes
+	for i = 1, #aoes do
+		local a = aoes[i]
+		if now <= a.hit_t + 0.06 then
+			local dx = mx - a.x
+			local dy = my - a.y
+			local hit_r = a.r + hull
+			if dx * dx + dy * dy <= hit_r * hit_r then
+				push(a.hit_t - now, false)
+			end
+		end
+	end
+	local windups = ST.windups
+	for i = 1, #windups do
+		local w = windups[i]
+		if now <= w.hit_t + 0.06 and w.ent ~= nil and Entity.IsEntity(w.ent) and Entity.IsAlive(w.ent) then
+			local wx, wy = Entity.GetAbsOriginXYZ(w.ent)
+			local dx = mx - wx
+			local dy = my - wy
+			local hit_r = w.r + hull
+			if dx * dx + dy * dy <= hit_r * hit_r then
+				push(w.hit_t - now, false)
+			end
+		end
+	end
+	local delayed = ST.delayed
+	for i = 1, #delayed do
+		local d = delayed[i]
+		if d.die_t ~= nil and now < d.die_t then
+			push(d.die_t - now, false)
+		end
+	end
+	return n
+end
+
 function M.on_game_end()
 	ST.projs = {}
 	ST.lins = {}

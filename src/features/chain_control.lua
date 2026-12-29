@@ -99,6 +99,7 @@ local K = {
 		bloodseeker_blood_bath = { is_item = false, cat = "silence", cast = "point", prio = 66, linken = false, pierces_bkb = false, delay = 2.6, delay_key = "delay", aoe = 600, label = "Blood Rite" },
 		huskar_inner_fire = { is_item = false, cat = "silence", cast = "no_target", prio = 60, linken = false, pierces_bkb = false, radius = 500, radius_key = "radius", label = "Inner Fire" },
 		tinker_warp_grenade = { is_item = false, cat = "silence", cast = "target", prio = 64, linken = true, pierces_bkb = false, speed = 1900, speed_key = "speed", label = "Warp Grenade" },
+		muerta_dead_shot = { is_item = false, cat = "hard", cast = "dead_shot", prio = 86, linken = false, pierces_bkb = false, speed = 2000, label = "Dead Shot" },
 	},
 	BREAK_ITEMS = {
 		medallion_of_courage = { is_item = true, cost = 10, label = "Medallion" },
@@ -180,6 +181,7 @@ local ST = {
 	pending = {},
 	recent_banish = {},
 	linken_popped = {},
+	linken_cd = {},
 	linken_followup = {},
 	wk_reinc = {},
 	wk_alive = {},
@@ -354,36 +356,95 @@ end
 function F.enemy_spell_defense(enemy, idx, now)
 	local has_reflect = NPC.HasAnyModifier(enemy, K.REFLECT_MODS)
 	local block_rem = 0
+	local block_start = nil
 
 	local m_sph = NPC.GetModifier(enemy, K.MOD_SPHERE_BLOCK)
 	if m_sph ~= nil then
 		local r = (Modifier.GetDieTime(m_sph) or 0) - now
 		if r > block_rem then block_rem = r end
+		local ct = Modifier.GetCreationTime(m_sph)
+		if ct ~= nil and ct > 0 then block_start = ct end
 	end
 	local m_mir = NPC.GetModifier(enemy, K.MOD_MIRROR_BLOCK)
 	if m_mir ~= nil then
 		local r = (Modifier.GetDieTime(m_mir) or 0) - now
 		if r > block_rem then block_rem = r end
+		local ct = Modifier.GetCreationTime(m_mir)
+		if ct ~= nil and ct > 0 and (block_start == nil or ct > block_start) then block_start = ct end
 	end
 
 	local it_sph = NPC.GetItem(enemy, K.ITEM_SPHERE, true) or NPC.GetItem(enemy, "it" .. "em_sphere", true)
 	local it_mir = NPC.GetItem(enemy, K.ITEM_MIRROR, true) or NPC.GetItem(enemy, "it" .. "em_mirror_shield", true)
 	local has_sph_target = NPC.HasModifier(enemy, "modifier_" .. "it" .. "em_sphere_target")
+	local cd_start = nil
+
+	-- Cooldown-elapsed block window & 18s enemy CD tracking adapted from yadobivayu (ulib/linken.lua)
+	if it_sph ~= nil then
+		local left_s = Ability.GetCooldown(it_sph) or 0
+		local len_s = Ability.GetCooldownLength(it_sph) or 0
+		if left_s > 0 and len_s > 0 then
+			local el_s = len_s - left_s
+			if el_s >= 0 and el_s < 1.15 then
+				local r = 1.15 - el_s
+				if r > block_rem then block_rem = r end
+				local st_t = now - el_s
+				if block_start == nil or st_t > block_start then block_start = st_t end
+			end
+			if el_s >= 0 then
+				cd_start = now - el_s
+			end
+		end
+	end
+	if it_mir ~= nil then
+		local left_m = Ability.GetCooldown(it_mir) or 0
+		local len_m = Ability.GetCooldownLength(it_mir) or 0
+		if left_m > 0 and len_m > 0 then
+			local el_m = len_m - left_m
+			if el_m >= 0 and el_m < 1.35 then
+				local r = 1.35 - el_m
+				if r > block_rem then block_rem = r end
+				local st_t = now - el_m
+				if block_start == nil or st_t > block_start then block_start = st_t end
+			end
+			if el_m >= 0 then
+				local cm = now - el_m
+				if cd_start == nil or cm > cd_start then cd_start = cm end
+			end
+		end
+	end
+
 	if block_rem <= 0 then
 		if it_sph ~= nil then
 			local el = Ability.SecondsSinceLastUse(it_sph) or -1
-			if el >= 0 and el < 1.02 then
-				local r = 1.0 - el
+			if el >= 0 and el < 1.15 then
+				local r = 1.15 - el
 				if r > block_rem then block_rem = r end
+				block_start = now - el
 			end
 		end
 		if it_mir ~= nil then
 			local el = Ability.SecondsSinceLastUse(it_mir) or -1
-			if el >= 0 and el < 1.22 then
-				local r = 1.2 - el
+			if el >= 0 and el < 1.35 then
+				local r = 1.35 - el
 				if r > block_rem then block_rem = r end
+				local st_t = now - el
+				if block_start == nil or st_t > block_start then block_start = st_t end
 			end
 		end
+	end
+
+	local cd_t = ST.linken_cd[idx]
+	if cd_t ~= nil and (now < cd_t or now - cd_t >= 17.5) then
+		ST.linken_cd[idx] = nil
+		cd_t = nil
+	end
+	if block_rem > 0 and (cd_t == nil or now - cd_t > 1.5) then
+		local anchor = block_start or now
+		ST.linken_cd[idx] = anchor
+		cd_t = anchor
+	elseif cd_t == nil and cd_start ~= nil and now - cd_start < 17.5 then
+		ST.linken_cd[idx] = cd_start
+		cd_t = cd_start
 	end
 
 	local pop_until = ST.linken_popped[idx]
@@ -391,16 +452,20 @@ function F.enemy_spell_defense(enemy, idx, now)
 		ST.linken_followup[idx] = math.max(ST.linken_followup[idx] or 0, now + block_rem + 0.35)
 	end
 
+	local native_prot = NPC.IsLinkensProtected(enemy) or NPC.IsMirrorProtected(enemy)
 	local linken_ready = false
 	if block_rem <= 0 then
-		if (it_sph ~= nil or it_mir ~= nil or has_sph_target)
-			and (NPC.IsLinkensProtected(enemy) or NPC.IsMirrorProtected(enemy)) then
+		if (it_sph ~= nil or it_mir ~= nil or has_sph_target) and native_prot then
 			linken_ready = true
 		elseif it_sph ~= nil and Ability.IsReady(it_sph) then
 			linken_ready = true
 		elseif it_mir ~= nil and Ability.IsReady(it_mir) then
 			linken_ready = true
 		end
+	end
+
+	if block_rem <= 0 and linken_ready and cd_t ~= nil and not has_sph_target and not native_prot then
+		linken_ready = false
 	end
 
 	if block_rem <= 0 and linken_ready and pop_until ~= nil and now < pop_until then
@@ -425,6 +490,9 @@ function F.tool_eff_range(tool, me, enemy, me_hull, en_hull)
 	local bonus = NPC.GetCastRangeBonus(me) or 0
 	local r = tool.range
 	if r <= 0 then r = 600 end
+	if spec.cast == "dead_shot" then
+		return r + bonus + 600
+	end
 	if spec.cast == "point" then
 		return r + bonus + math.min(120, (spec.aoe or 0) * 0.45)
 	end
@@ -460,7 +528,8 @@ function F.tool_lead(tool, me, enemy, dist, hull_sum, ping, padding)
 			if kv ~= nil and kv > 0 then spd = kv end
 		end
 		if spd > 0 then
-			travel = math.max(0, dist - hull_sum) / spd
+			local travel_dist = (spec.cast == "dead_shot" and tool.ds_dist ~= nil) and tool.ds_dist or math.max(0, dist - hull_sum)
+			travel = travel_dist / spd
 		end
 	end
 	return cp + turn + delay + travel + ping + padding
@@ -489,7 +558,17 @@ function F.issue_tool(me, tool, enemy, lead, now, idx, enemy_pos, me_pos)
 	local ab = tool.ab
 	local lock = math.max(0.18, (tool.cp or 0) + 0.12)
 	local ok = false
-	if spec.cast == "target" then
+	if spec.cast == "dead_shot" then
+		local pl = Players.GetLocal()
+		if tool.ds_anchor ~= nil and tool.ds_dir ~= nil and pl ~= nil then
+			local ds_lock = math.max(0.12, (tool.cp or 0) + 0.06)
+			if tool.ds_tree then
+				ok = orders.cast_vector_tree(pl, me, ab, tool.ds_anchor, tool.ds_dir, orders.PRIO.CHAIN, ds_lock, 0.06, false, "x6_chain")
+			else
+				ok = orders.cast_vector_target(pl, me, ab, tool.ds_anchor, tool.ds_dir, orders.PRIO.CHAIN, ds_lock, 0.06, false, "x6_chain")
+			end
+		end
+	elseif spec.cast == "target" then
 		ok = orders.cast_target(me, ab, enemy, orders.PRIO.CHAIN, lock, 0.08, false, "x6_chain")
 	elseif spec.cast == "point" then
 		local cast_pos = enemy_pos
@@ -717,7 +796,8 @@ function F.tool_lead_pos(tool, me, pos, dist, hull_sum, ping, padding)
 			if kv ~= nil and kv > 0 then spd = kv end
 		end
 		if spd > 0 then
-			travel = math.max(0, dist - hull_sum) / spd
+			local travel_dist = (spec.cast == "dead_shot" and tool.ds_dist ~= nil) and tool.ds_dist or math.max(0, dist - hull_sum)
+			travel = travel_dist / spd
 		end
 	end
 	return cp + turn + delay + travel + ping + padding
@@ -987,9 +1067,18 @@ function M.on_update(ctx)
 					if not untracked_invuln and cat_ok and not skip_delayed_on_sil and F.tool_allowed(tool, is_silenced, is_muted, is_night_now, bkb_on, has_reflect, is_untargetable, linken_ready) then
 						local eff_range = F.tool_eff_range(tool, me, enemy, me_hull, en_hull)
 						if dist <= eff_range then
+							local ds_ok = true
+							if spec.cast == "dead_shot" then
+								local anc, is_t, dpos, ddist = combat.find_dead_shot_ricochet(me, enemy, ctx, tool.ab)
+								if anc ~= nil and dpos ~= nil and ctx.me_player ~= nil then
+									tool.ds_anchor, tool.ds_tree, tool.ds_dir, tool.ds_dist = anc, is_t, dpos, ddist
+								else
+									ds_ok = false
+								end
+							end
 							local eff_pad = (invuln_rem > 0 and ctrl_rem <= invuln_rem + 0.01) and -0.04 or padding
-							local lead = F.tool_lead(tool, me, enemy, dist, me_hull + en_hull, ping, eff_pad)
-							if not spec.linken or block_rem <= 0 or block_rem <= lead then
+							local lead = ds_ok and F.tool_lead(tool, me, enemy, dist, me_hull + en_hull, ping, eff_pad) or 0
+							if ds_ok and (not spec.linken or block_rem <= 0 or block_rem <= lead) then
 								local sil_eff = (spec.cat == "silence") and math.max(sil_rem, hard_rem, invuln_rem) or 0
 								local can_chain = (spec.cat == "silence")
 									and (sil_eff > 0.04 or just_landed or has_linken_followup)
@@ -1128,6 +1217,7 @@ function M.on_game_end()
 	ST.pending = {}
 	ST.recent_banish = {}
 	ST.linken_popped = {}
+	ST.linken_cd = {}
 	ST.linken_followup = {}
 	ST.wk_reinc = {}
 	ST.wk_alive = {}

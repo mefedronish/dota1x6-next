@@ -909,6 +909,7 @@ return {
 		disabled_abilities = {},
 		use_w_leg = true,
 		use_r_leg = true,
+		q_leg_stacks = 12,
 		micro_eidolons = true,
 		eidolon_farm = false,
 		eidolon_farm_mode = 0,

@@ -5,6 +5,7 @@
 !.gitignore
 !README.md
 !src/
+!tests/
 !.github/
 !tools/
 tools/*

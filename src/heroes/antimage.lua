@@ -12,6 +12,8 @@ local K = {
 	SEAL = "antimage_spell_seal_custom",
 	OVERLOAD = "antimage_mana_overload_custom",
 	MOD_COUNTER = "modifier_antimage_counterspell_custom_active",
+	MOD_W_LEG = "modifier_antimage_blink_7",
+	MOD_W_DASH = "modifier_antimage_blink_custom_active",
 }
 
 local ST = {
@@ -171,16 +173,45 @@ function M.on_update(ctx)
 		local ab_w = NPC.GetAbility(me, K.W)
 		if combat.is_ability_enabled(hcfg, K.W) and not rooted
 			and combat.ability_ready(me, ab_w, mana) and not combat.is_guarded(me, ab_w, now) then
-			local w_rng = combat.special(ab_w, "blink_range", 950) + bonus
-			if dist >= (hcfg.blink_min_dist or 320) and dist <= w_rng + 250 then
-				local cp = Ability.GetCastPoint(ab_w, true) or 0.4
-				local inv = 1 / math.max(1, dist)
-				local desired = math.min(w_rng, math.max(100, dist - 120))
-				local bx = ux + (tx - ux) * inv * desired
-				local by = uy + (ty - uy) * inv * desired
-				if orders.cast_position(me, ab_w, Vector(bx, by, uz), orders.PRIO.COMBO, cp + ping + 0.04, 0.10, false, "x6_am_w") then
-					combat.guard_cast(me, ab_w, now, 0.40)
-					return
+			if combat.has_talent(me, K.MOD_W_LEG) then
+				if not NPC.HasModifier(me, K.MOD_W_DASH) then
+					local w_rng = 550
+					if dist <= w_rng + 120 then
+						local lead = combat.is_disabled(target) and 0.02 or math.min(0.18, ping + dist / 2000)
+						local pred = combat.predict_pos(target, lead)
+						local vx, vy = pred.x - ux, pred.y - uy
+						local d = math.sqrt(vx * vx + vy * vy)
+						if d < 1 then
+							vx, vy = tx - ux, ty - uy
+							d = math.sqrt(vx * vx + vy * vy)
+						end
+						local dx, dy
+						if d >= 1 then
+							dx, dy = vx / d, vy / d
+						else
+							local fv = Entity.GetRotation(me)
+							local rad = math.rad(fv and fv.yaw or 0)
+							dx, dy = math.cos(rad), math.sin(rad)
+						end
+						local desired = math.max(260, math.min(w_rng, dist + 110))
+						if orders.cast_position(me, ab_w, Vector(ux + dx * desired, uy + dy * desired, uz), orders.PRIO.COMBO, ping + 0.04, 0.06, false, "x6_am_w") then
+							combat.guard_cast(me, ab_w, now, 0.22)
+							return
+						end
+					end
+				end
+			else
+				local w_rng = combat.special(ab_w, "blink_range", 950) + bonus
+				if dist >= (hcfg.blink_min_dist or 320) and dist <= w_rng + 250 then
+					local cp = Ability.GetCastPoint(ab_w, true) or 0.4
+					local inv = 1 / math.max(1, dist)
+					local desired = math.min(w_rng, math.max(100, dist - 120))
+					local bx = ux + (tx - ux) * inv * desired
+					local by = uy + (ty - uy) * inv * desired
+					if orders.cast_position(me, ab_w, Vector(bx, by, uz), orders.PRIO.COMBO, cp + ping + 0.04, 0.10, false, "x6_am_w") then
+						combat.guard_cast(me, ab_w, now, 0.40)
+						return
+					end
 				end
 			end
 		end

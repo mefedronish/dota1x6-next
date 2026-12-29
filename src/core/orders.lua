@@ -373,7 +373,7 @@ function M.cast_vector_target(player, unit, ability, target, dir_pos, prio, lock
 	if pre_cast ~= nil then pre_cast(unit, ability) end
 	Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_VECTOR_TARGET_POSITION, nil, dir_pos, ability, Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, unit, queue == true, false, false, true, tag, false)
 	pending_vec = {
-		fire_at = ctx.now + 0.055,
+		fire_at = ctx.now + 0.03,
 		player = player,
 		unit = unit,
 		order_type = Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET,
@@ -381,11 +381,11 @@ function M.cast_vector_target(player, unit, ability, target, dir_pos, prio, lock
 		pos = Vector(0, 0, 0),
 		ability = ability,
 		prio = prio,
-		lock_dur = lock_dur or 0.14,
+		lock_dur = lock_dur or 0.10,
 		queue = queue == true,
 		tag = tag,
 	}
-	M.mark(unit, prio, ctx.now, math.max(lock_dur or 0.16, 0.14), false)
+	M.mark(unit, prio, ctx.now, math.max(lock_dur or 0.10, 0.08), false)
 	return true
 end
 
@@ -396,7 +396,7 @@ function M.cast_vector_pos(player, unit, ability, start_pos, dir_pos, prio, lock
 	if pre_cast ~= nil then pre_cast(unit, ability) end
 	Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_VECTOR_TARGET_POSITION, nil, dir_pos, ability, Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, unit, queue == true, false, false, true, tag, false)
 	pending_vec = {
-		fire_at = ctx.now + 0.055,
+		fire_at = ctx.now + 0.03,
 		player = player,
 		unit = unit,
 		order_type = Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_POSITION,
@@ -404,11 +404,11 @@ function M.cast_vector_pos(player, unit, ability, start_pos, dir_pos, prio, lock
 		pos = start_pos,
 		ability = ability,
 		prio = prio,
-		lock_dur = lock_dur or 0.14,
+		lock_dur = lock_dur or 0.10,
 		queue = queue == true,
 		tag = tag,
 	}
-	M.mark(unit, prio, ctx.now, math.max(lock_dur or 0.16, 0.14), false)
+	M.mark(unit, prio, ctx.now, math.max(lock_dur or 0.10, 0.08), false)
 	return true
 end
 
@@ -419,7 +419,7 @@ function M.cast_vector_tree(player, unit, ability, tree, dir_pos, prio, lock_dur
 	if pre_cast ~= nil then pre_cast(unit, ability) end
 	Player.PrepareUnitOrders(player, Enum.UnitOrder.DOTA_UNIT_ORDER_VECTOR_TARGET_POSITION, nil, dir_pos, ability, Enum.PlayerOrderIssuer.DOTA_ORDER_ISSUER_PASSED_UNIT_ONLY, unit, queue == true, false, false, true, tag, false)
 	pending_vec = {
-		fire_at = ctx.now + 0.055,
+		fire_at = ctx.now + 0.03,
 		player = player,
 		unit = unit,
 		order_type = Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TARGET_TREE,
@@ -427,11 +427,11 @@ function M.cast_vector_tree(player, unit, ability, tree, dir_pos, prio, lock_dur
 		pos = Vector(0, 0, 0),
 		ability = ability,
 		prio = prio,
-		lock_dur = lock_dur or 0.14,
+		lock_dur = lock_dur or 0.10,
 		queue = queue == true,
 		tag = tag,
 	}
-	M.mark(unit, prio, ctx.now, math.max(lock_dur or 0.16, 0.14), false)
+	M.mark(unit, prio, ctx.now, math.max(lock_dur or 0.10, 0.08), false)
 	return true
 end
 

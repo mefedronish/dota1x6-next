@@ -306,6 +306,7 @@ local ST = {
 	item_cache = {},
 	orb_state = {},
 	linken_popped = {},
+	linken_cd = {},
 	cast_guard = {},
 	fail_guard = {},
 	pending_item = {},
@@ -583,7 +584,7 @@ function M.find_banished_enemy(unit, ctx, max_range)
 	local best, best_rem, best_d = nil, 0, max_range or 1000
 	for i = 1, #enemies do
 		local e = enemies[i]
-		if e ~= nil and Entity.IsAlive(e) and not Entity.IsDormant(e) and not NPC.IsIllusion(e) then
+		if e ~= nil and Entity.IsAlive(e) and not Entity.IsDormant(e) and (not NPC.IsIllusion(e) or NPC.HasModifier(e, "modifier_test_hero_custom")) then
 			local rem = M.banish_remaining(e, ctx.now)
 			if rem > 0.05 then
 				local ex, ey = Entity.GetAbsOriginXYZ(e)
@@ -601,7 +602,7 @@ end
 
 function M.is_valid_target(target)
 	if target == nil then return false end
-	if not Entity.IsAlive(target) or Entity.IsDormant(target) or NPC.IsIllusion(target) then
+	if not Entity.IsAlive(target) or Entity.IsDormant(target) or (NPC.IsIllusion(target) and not NPC.HasModifier(target, "modifier_test_hero_custom")) then
 		return false
 	end
 	if NPC.HasState(target, K.MOD_ST.MODIFIER_STATE_INVULNERABLE) or NPC.HasState(target, K.MOD_ST.MODIFIER_STATE_OUT_OF_GAME) then
@@ -664,50 +665,113 @@ end
 function M.spell_defense(target, now)
 	local has_reflect = NPC.HasAnyModifier(target, K.REFLECT_MODS)
 	local block_rem = 0
+	local block_start = nil
 
 	local m_sph = NPC.GetModifier(target, K.MOD_SPHERE_BLOCK)
 	if m_sph ~= nil then
 		local r = (Modifier.GetDieTime(m_sph) or 0) - now
 		if r > block_rem then block_rem = r end
+		local ct = Modifier.GetCreationTime(m_sph)
+		if ct ~= nil and ct > 0 then block_start = ct end
 	end
 	local m_mir = NPC.GetModifier(target, K.MOD_MIRROR_BLOCK)
 	if m_mir ~= nil then
 		local r = (Modifier.GetDieTime(m_mir) or 0) - now
 		if r > block_rem then block_rem = r end
+		local ct = Modifier.GetCreationTime(m_mir)
+		if ct ~= nil and ct > 0 and (block_start == nil or ct > block_start) then block_start = ct end
 	end
 
 	local it_sph = NPC.GetItem(target, K.ITEM_SPHERE, true) or NPC.GetItem(target, K.ITEM_PREFIX .. "sphere", true)
 	local it_mir = NPC.GetItem(target, K.ITEM_MIRROR, true) or NPC.GetItem(target, K.ITEM_PREFIX .. "mirror_shield", true)
 	local has_sph_target = NPC.HasModifier(target, "modifier_" .. K.ITEM_PREFIX .. "sphere_target")
+	local cd_start = nil
+
+	-- Cooldown-elapsed block window & 18s enemy CD tracking adapted from yadobivayu (ulib/linken.lua)
+	if it_sph ~= nil then
+		local left_s = Ability.GetCooldown(it_sph) or 0
+		local len_s = Ability.GetCooldownLength(it_sph) or 0
+		if left_s > 0 and len_s > 0 then
+			local el_s = len_s - left_s
+			if el_s >= 0 and el_s < 1.15 then
+				local r = 1.15 - el_s
+				if r > block_rem then block_rem = r end
+				local st_t = now - el_s
+				if block_start == nil or st_t > block_start then block_start = st_t end
+			end
+			if el_s >= 0 then
+				cd_start = now - el_s
+			end
+		end
+	end
+	if it_mir ~= nil then
+		local left_m = Ability.GetCooldown(it_mir) or 0
+		local len_m = Ability.GetCooldownLength(it_mir) or 0
+		if left_m > 0 and len_m > 0 then
+			local el_m = len_m - left_m
+			if el_m >= 0 and el_m < 1.35 then
+				local r = 1.35 - el_m
+				if r > block_rem then block_rem = r end
+				local st_t = now - el_m
+				if block_start == nil or st_t > block_start then block_start = st_t end
+			end
+			if el_m >= 0 then
+				local cm = now - el_m
+				if cd_start == nil or cm > cd_start then cd_start = cm end
+			end
+		end
+	end
+
 	if block_rem <= 0 then
 		if it_sph ~= nil then
 			local el = Ability.SecondsSinceLastUse(it_sph) or -1
-			if el >= 0 and el < 1.02 then
-				local r = 1.0 - el
+			if el >= 0 and el < 1.15 then
+				local r = 1.15 - el
 				if r > block_rem then block_rem = r end
+				block_start = now - el
 			end
 		end
 		if it_mir ~= nil then
 			local el = Ability.SecondsSinceLastUse(it_mir) or -1
-			if el >= 0 and el < 1.22 then
-				local r = 1.2 - el
+			if el >= 0 and el < 1.35 then
+				local r = 1.35 - el
 				if r > block_rem then block_rem = r end
+				local st_t = now - el
+				if block_start == nil or st_t > block_start then block_start = st_t end
 			end
 		end
 	end
 
 	local idx = Entity.GetIndex(target)
+	local cd_t = ST.linken_cd[idx]
+	if cd_t ~= nil and (now < cd_t or now - cd_t >= 17.5) then
+		ST.linken_cd[idx] = nil
+		cd_t = nil
+	end
+	if block_rem > 0 and (cd_t == nil or now - cd_t > 1.5) then
+		local anchor = block_start or now
+		ST.linken_cd[idx] = anchor
+		cd_t = anchor
+	elseif cd_t == nil and cd_start ~= nil and now - cd_start < 17.5 then
+		ST.linken_cd[idx] = cd_start
+		cd_t = cd_start
+	end
+
+	local native_prot = NPC.IsLinkensProtected(target) or NPC.IsMirrorProtected(target)
 	local pop_until = ST.linken_popped[idx]
 	local linken_ready = false
 	if block_rem <= 0 then
-		if (it_sph ~= nil or it_mir ~= nil or has_sph_target)
-			and (NPC.IsLinkensProtected(target) or NPC.IsMirrorProtected(target)) then
+		if (it_sph ~= nil or it_mir ~= nil or has_sph_target) and native_prot then
 			linken_ready = true
 		elseif it_sph ~= nil and Ability.IsReady(it_sph) then
 			linken_ready = true
 		elseif it_mir ~= nil and Ability.IsReady(it_mir) then
 			linken_ready = true
 		end
+	end
+
+	if block_rem <= 0 and linken_ready and cd_t ~= nil and not has_sph_target and not native_prot then
+		linken_ready = false
 	end
 
 	if block_rem <= 0 and linken_ready and pop_until ~= nil and now < pop_until then
@@ -989,7 +1053,7 @@ function M.try_break_linken(unit, target, ctx, hcfg, cheap_spell, fallback_spell
 		M.guard_cast(unit, best_ab, ctx.now, 0.20)
 		local ic = ST.item_cache[Entity.GetIndex(unit)]
 		if ic ~= nil then ic.next_t = 0 end
-		ST.linken_popped[Entity.GetIndex(target)] = ctx.now + cast_time + travel + 1.05
+		ST.linken_popped[Entity.GetIndex(target)] = ctx.now + cast_time + travel + 1.15
 		return true
 	end
 	return false
@@ -1005,6 +1069,92 @@ local function is_extra_skip(name)
 	for i = 1, #K.EXTRA_SKIP_SUFFIX do
 		local s = K.EXTRA_SKIP_SUFFIX[i]
 		if (#name >= #s and name:sub(-#s) == s) or (#base >= #s and base:sub(-#s) == s) then return true end
+	end
+	return false
+end
+
+function M.find_dead_shot_ricochet(unit, target, ctx, ab)
+	if unit == nil or target == nil or ab == nil then return nil, false, nil, 0 end
+	local ux, uy = Entity.GetAbsOriginXYZ(unit)
+	local tx, ty = Entity.GetAbsOriginXYZ(target)
+	local bonus = NPC.GetCastRangeBonus(unit) or 0
+	local q_rng = M.cast_range(ab, 1000) + bonus
+	local ric_rng = M.special(ab, "range", 1500)
+	local q_spd = M.special(ab, "speed", 2000)
+	local cp = Ability.GetCastPoint(ab, true) or 0.15
+	local ping = ctx and ctx.ping or 0
+	local max_ric = math.max(400, ric_rng - 120)
+	local disabled = M.is_disabled(target)
+	local best, is_tree, best_dir, best_score, best_dist = nil, false, nil, 99999, 0
+
+	local function consider(obj, tree_flag)
+		if tree_flag and not Tree.IsActive(obj) then return end
+		local ox, oy = Entity.GetAbsOriginXYZ(obj)
+		local d_ma = M.dist2d(ux, uy, ox, oy)
+		if d_ma < 40 or d_ma > q_rng - 25 then return end
+		local d_at = M.dist2d(ox, oy, tx, ty)
+		if d_at < 60 or d_at > max_ric then return end
+		local lead = disabled and 0.04 or math.min(0.42, ((d_ma + d_at) / q_spd + cp + ping) * 0.52)
+		local pred = M.predict_pos(target, lead)
+		local pd_at = M.dist2d(ox, oy, pred.x, pred.y)
+		if pd_at < 50 or pd_at > max_ric then return end
+		local score = d_ma + pd_at + (tree_flag and -40 or 0)
+		if score < best_score then
+			best_score = score
+			best = obj
+			is_tree = tree_flag
+			best_dir = pred
+			best_dist = d_ma + d_at
+		end
+	end
+
+	local trees = Entity.GetTreesInRadius(unit, q_rng, true)
+	if trees ~= nil then
+		for j = 1, #trees do
+			consider(trees[j], true)
+		end
+	end
+	local ttrees = Entity.GetTempTreesInRadius(unit, q_rng)
+	if ttrees ~= nil then
+		for j = 1, #ttrees do
+			consider(ttrees[j], true)
+		end
+	end
+	local team = ctx and ctx.me_team or Entity.GetTeamNum(unit)
+	local units = NPCs.InRadius(Vector(ux, uy, 0), q_rng, team, Enum.TeamType.TEAM_ENEMY, false, true)
+	for j = 1, #units do
+		local u = units[j]
+		if u ~= nil and u ~= unit and u ~= target and Entity.IsAlive(u) and not Entity.IsDormant(u)
+			and not NPC.IsWard(u) and not NPC.IsCourier(u) then
+			if not Entity.IsHero(u) then
+				consider(u, false)
+			else
+				local lr, br = M.spell_defense(u, ctx.now)
+				if not lr and br <= 0 then
+					consider(u, false)
+				end
+			end
+		end
+	end
+	return best, is_tree, best_dir, best_dist
+end
+
+local function cast_extra_dead_shot(unit, ab, target, ctx, ux, uy, uz, tx, ty, dist, bonus, hull, untargetable, has_reflect, linken_ready, block_rem)
+	if cfg.v.chain.enabled and M.is_disabled(target) then
+		return false
+	end
+	local cp = Ability.GetCastPoint(ab, true) or 0.15
+	local ping = ctx.ping or 0
+	local best, is_tree, best_dir = M.find_dead_shot_ricochet(unit, target, ctx, ab)
+	if best ~= nil and best_dir ~= nil then
+		if is_tree then
+			return orders.cast_vector_tree(ctx.me_player, unit, ab, best, best_dir, K.PRIO_COMBO, cp + ping + 0.04, 0.06, false, "x6_extra_ds")
+		end
+		return orders.cast_vector_target(ctx.me_player, unit, ab, best, best_dir, K.PRIO_COMBO, cp + ping + 0.04, 0.06, false, "x6_extra_ds")
+	end
+	local q_rng = M.cast_range(ab, 1000) + bonus
+	if not untargetable and not has_reflect and not linken_ready and block_rem <= 0 and dist <= q_rng + hull then
+		return orders.cast_vector_target(ctx.me_player, unit, ab, target, Vector(ux, uy, uz), K.PRIO_COMBO, cp + ping + 0.04, 0.06, false, "x6_extra_ds")
 	end
 	return false
 end
@@ -1039,6 +1189,12 @@ function M.cast_extra_abilities(unit, target, ctx, hcfg, is_clone)
 		if ab ~= nil and M.ability_ready(unit, ab, mana) and not M.is_guarded(unit, ab, now) then
 			local name = Ability.GetName(ab) or ""
 			if name ~= "" and not managed[name] and not is_extra_skip(name) and M.is_ability_enabled(hcfg, name, is_clone) then
+				if name == "muerta_dead_shot_custom" then
+					if not bkb_on and ctx.me_player ~= nil and cast_extra_dead_shot(unit, ab, target, ctx, ux, uy, uz, tx, ty, dist, bonus, hull, untargetable, has_reflect, linken_ready, block_rem) then
+						M.guard_cast(unit, ab, now, 0.40)
+						return true
+					end
+				else
 				local beh = Ability.GetBehavior(ab, false) or 0
 				if (beh & bad_beh) == 0 then
 					local is_no_t = (beh & K.AB_BEH.DOTA_ABILITY_BEHAVIOR_NO_TARGET) ~= 0
@@ -1083,6 +1239,7 @@ function M.cast_extra_abilities(unit, target, ctx, hcfg, is_clone)
 						M.guard_cast(unit, ab, now, 0.20)
 						return true
 					end
+				end
 				end
 			end
 		end
@@ -1538,6 +1695,7 @@ function M.reset()
 	ST.item_cache = {}
 	ST.orb_state = {}
 	ST.linken_popped = {}
+	ST.linken_cd = {}
 	ST.cast_guard = {}
 	ST.fail_guard = {}
 	ST.pending_item = {}

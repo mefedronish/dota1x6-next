@@ -61,7 +61,15 @@ local function find_ricochet(me, target, ctx, q_rng, ric_rng, q_spd, cp)
 		local u = units[i]
 		if u ~= nil and u ~= me and u ~= target and Entity.IsAlive(u) and not Entity.IsDormant(u)
 			and not NPC.IsWard(u) and not NPC.IsCourier(u) then
-			consider(u, false)
+			-- Skip Linken/Mirror first target for ricochet (yadobivayu, ulib/muerta_shot.lua)
+			if not Entity.IsHero(u) then
+				consider(u, false)
+			else
+				local lr, br = combat.spell_defense(u, ctx.now)
+				if not lr and br <= 0 then
+					consider(u, false)
+				end
+			end
 		end
 	end
 	return best, is_tree, best_dir

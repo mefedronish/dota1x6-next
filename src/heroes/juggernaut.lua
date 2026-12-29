@@ -12,6 +12,7 @@ local K = {
 	SWIFT = "custom_juggernaut_swift_slash",
 	MOD_FURY = "modifier_custom_juggernaut_blade_fury",
 	MOD_OMNI = "modifier_custom_juggernaut_omnislash",
+	MOD_W_LEG = "modifier_juggernaut_healingward_7",
 }
 
 local ST = {
@@ -85,7 +86,19 @@ function M.on_update(ctx)
 
 		local ab_w = NPC.GetAbility(me, K.W)
 		if combat.is_ability_enabled(hcfg, K.W) and combat.ability_ready(me, ab_w, mana) and not combat.is_guarded(me, ab_w, now) then
-			if hp_pct <= (hcfg.ward_hp or 70) and dist <= 950 then
+			if combat.has_talent(me, K.MOD_W_LEG) then
+				local w_rng = combat.cast_range(ab_w, 350) + bonus
+				local w_rad = combat.special(ab_w, "radius", 450)
+				if dist <= w_rng + w_rad * 0.75 then
+					local cp = Ability.GetCastPoint(ab_w, true) or 0.15
+					local pred = combat.predict_pos(target, combat.is_disabled(target) and 0.04 or (cp + ping))
+					local pos = combat.clamp_pos(ux, uy, uz, pred.x, pred.y, pred.z, w_rng)
+					if orders.cast_position(me, ab_w, pos, orders.PRIO.COMBO, cp + ping + 0.04, 0.08, false, "x6_jg_w") then
+						combat.guard_cast(me, ab_w, now, 0.40)
+						return
+					end
+				end
+			elseif hp_pct <= (hcfg.ward_hp or 70) and dist <= 950 then
 				local cp = Ability.GetCastPoint(ab_w, true) or 0.15
 				if orders.cast_position(me, ab_w, Entity.GetAbsOrigin(me), orders.PRIO.COMBO, cp + ping + 0.04, 0.08, false, "x6_jg_w") then
 					combat.guard_cast(me, ab_w, now, 0.40)

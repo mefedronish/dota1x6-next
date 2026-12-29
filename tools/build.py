@@ -113,6 +113,12 @@ def run_check(
     return res.returncode
 
 
+def run_tests() -> int:
+    cmd = [sys.executable, "-m", "unittest", "discover", "-s", str(ROOT / "tests"), "-v"]
+    res = subprocess.run(cmd, cwd=str(ROOT))
+    return res.returncode
+
+
 def deploy_bundle(out_path: Path, raw_target: Path | str | None, manifest: dict) -> Path:
     if not raw_target:
         raw_target = manifest.get("deploy_target")
@@ -184,6 +190,7 @@ def main() -> int:
     parser.add_argument("--data", type=Path, default=DEFAULT_DATA_DIR, help="Project root with assets/data for luatool")
     parser.add_argument("--list", action="store_true", help="List modules from manifest and line counts")
     parser.add_argument("--check", action="store_true", help="Run luatool.exe check on built output")
+    parser.add_argument("--test", action="store_true", help="Run regression unittest suite under tests/")
     parser.add_argument("--strict", action="store_true", help="Pass --strict to luatool.exe check (non-zero exit on warnings)")
     parser.add_argument("--explain", action="store_true", help="Pass --explain to luatool.exe check (print source lines)")
     parser.add_argument("--against", type=Path, default=None, help="Pass --against OLD_LUA to luatool.exe check (menu diff)")
@@ -207,6 +214,9 @@ def main() -> int:
         deploy_runtime_bundle(out_path, target_name)
         return 0
 
+    if args.test and not args.check and args.deploy is None:
+        return run_tests()
+
     next_build = int(manifest.get("build", 0))
     if args.deploy is not None:
         next_build += 1
@@ -224,6 +234,11 @@ def main() -> int:
             explain=args.explain,
             against=args.against,
         )
+        if rc != 0:
+            return rc
+
+    if args.test:
+        rc = run_tests()
         if rc != 0:
             return rc
 

@@ -23,6 +23,11 @@ local last_me = nil
 local next_ping_at = 0
 local MOD_LS_INFEST = "modifier_life_stealer_infest_custom"
 local MOD_LS_LEG_CREEP = "modifier_life_stealer_infest_custom_legendary_creep"
+local MOD_TEST_HERO = "modifier_test_hero_custom"
+
+function M.is_illusion(h)
+	return NPC.IsIllusion(h) and not NPC.HasModifier(h, MOD_TEST_HERO)
+end
 
 local function clear_tail(arr, used)
 	for i = used + 1, #arr do
@@ -118,7 +123,7 @@ function M.update()
 		local h = all_heroes[i]
 		if h ~= nil and M.is_mk_soldier(h) then
 			-- Monkey King soldiers can appear as real hero entities.
-		elseif h ~= nil and not NPC.IsIllusion(h) then
+		elseif h ~= nil and not M.is_illusion(h) then
 			ah = ah + 1
 			M.all_heroes[ah] = h
 			if h ~= me and Entity.IsAlive(h) and not Entity.IsDormant(h) then
