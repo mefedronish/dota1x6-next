@@ -2,6 +2,7 @@ local orders = use("core.orders")
 local log = use("core.log")
 local net = use("core.net")
 local cfg = use("core.cfg")
+local ctx_mod = use("core.ctx")
 
 local M = {}
 
@@ -316,6 +317,7 @@ local ST = {
 	morph_unit = nil,
 	next_illu_t = 0,
 	combo_active_until = 0,
+	next_diag_t = 0,
 	font = nil,
 	txt_sz = {},
 }
@@ -584,7 +586,7 @@ function M.find_banished_enemy(unit, ctx, max_range)
 	local best, best_rem, best_d = nil, 0, max_range or 1000
 	for i = 1, #enemies do
 		local e = enemies[i]
-		if e ~= nil and Entity.IsAlive(e) and not Entity.IsDormant(e) and (not NPC.IsIllusion(e) or NPC.HasModifier(e, "modifier_test_hero_custom")) then
+		if e ~= nil and Entity.IsAlive(e) and not Entity.IsDormant(e) and not ctx_mod.is_illusion(e) then
 			local rem = M.banish_remaining(e, ctx.now)
 			if rem > 0.05 then
 				local ex, ey = Entity.GetAbsOriginXYZ(e)
@@ -602,7 +604,7 @@ end
 
 function M.is_valid_target(target)
 	if target == nil then return false end
-	if not Entity.IsAlive(target) or Entity.IsDormant(target) or (NPC.IsIllusion(target) and not NPC.HasModifier(target, "modifier_test_hero_custom")) then
+	if not Entity.IsAlive(target) or Entity.IsDormant(target) or ctx_mod.is_illusion(target) then
 		return false
 	end
 	if NPC.HasState(target, K.MOD_ST.MODIFIER_STATE_INVULNERABLE) or NPC.HasState(target, K.MOD_ST.MODIFIER_STATE_OUT_OF_GAME) then
@@ -827,6 +829,54 @@ function M.release_target(lock_key)
 	end
 end
 
+local function log_no_target_diag(unit, ctx, range)
+	if not cfg.v.core.debug or ctx.now < ST.next_diag_t then return end
+	ST.next_diag_t = ctx.now + 5.0
+	local all = Heroes.GetAll()
+	local ux, uy = Entity.GetAbsOriginXYZ(unit)
+	local parts = {}
+	local n = 0
+	for i = 1, #all do
+		local h = all[i]
+		if h ~= nil and h ~= ctx.me then
+			n = n + 1
+			local uname = NPC.GetUnitName(h) or "?"
+			if uname:sub(1, 14) == "npc_dota_hero_" then
+				uname = uname:sub(15)
+			end
+			local hx, hy = Entity.GetAbsOriginXYZ(h)
+			local d = math.floor(M.dist2d(ux, uy, hx, hy) + 0.5)
+			parts[n] = string.format(
+				"%s:al=%d,dm=%d,tm=%s,st=%d,il=%d,mi=%d,mm=%d,ok=%d,d=%d",
+				uname,
+				Entity.IsAlive(h) and 1 or 0,
+				Entity.IsDormant(h) and 1 or 0,
+				tostring(Entity.GetTeamNum(h)),
+				Entity.IsSameTeam(h, ctx.me) and 1 or 0,
+				NPC.IsIllusion(h) and 1 or 0,
+				NPC.HasModifier(h, "modifier_illusion") and 1 or 0,
+				NPC.HasModifier(h, "modifier_player_main_custom") and 1 or 0,
+				M.is_valid_target(h) and 1 or 0,
+				d
+			)
+			if n >= 3 then break end
+		end
+	end
+	local s_str = table.concat(parts, "; ")
+	local diag = {
+		me_tm = ctx.me_team,
+		me_il = (ctx.me ~= nil and NPC.IsIllusion(ctx.me)) and 1 or 0,
+		compat = ctx_mod.UMBRELLA_COMPAT and 1 or 0,
+		h_all = #all,
+		ah = #ctx.all_heroes,
+		en = #ctx.enemies,
+		al = #ctx.allies,
+		rng = range,
+		s = s_str,
+	}
+	log.info("combat no target", diag)
+end
+
 function M.acquire_target(unit, ctx, hcfg, lock_key, opts)
 	local k = (ST.morph_hcfg ~= nil and unit == ctx.me) and "morph" or (lock_key or "default")
 	local st = ST.targets[k]
@@ -856,7 +906,10 @@ function M.acquire_target(unit, ctx, hcfg, lock_key, opts)
 	end
 
 	local enemies = ctx.enemies
-	if #enemies == 0 then return nil end
+	if #enemies == 0 then
+		log_no_target_diag(unit, ctx, range)
+		return nil
+	end
 
 	local mode = (opts and opts.target_mode ~= nil) and opts.target_mode or (hcfg and hcfg.target_mode or 0)
 	local cx, cy = ux, uy
@@ -890,6 +943,9 @@ function M.acquire_target(unit, ctx, hcfg, lock_key, opts)
 
 	st.target = best
 	st.lost_at = 0
+	if best == nil then
+		log_no_target_diag(unit, ctx, range)
+	end
 	return best
 end
 
@@ -1703,6 +1759,7 @@ function M.reset()
 	ST.morph_unit = nil
 	ST.next_illu_t = 0
 	ST.combo_active_until = 0
+	ST.next_diag_t = 0
 	ST.txt_sz = {}
 end
 

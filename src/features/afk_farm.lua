@@ -427,7 +427,8 @@ function M.on_update(ctx)
 	ST.next_tick = now + K.TICK_GAP
 
 	local me = ctx.me
-	if combat.is_combo_active(now) then
+	local hcfg = get_active_hcfg(ctx.me_name)
+	if combat.is_combo_active(now) or combat.is_key_down(hcfg) then
 		ST.phase = "combo"
 		return
 	end
@@ -440,7 +441,6 @@ function M.on_update(ctx)
 	end
 
 	local fcfg = cfg.v.farm
-	local hcfg = get_active_hcfg(ctx.me_name)
 	local base_pos = find_own_tower(ctx)
 	local d_base = base_pos ~= nil and combat.dist2d(ctx.me_x, ctx.me_y, base_pos.x, base_pos.y) or math.huge
 	local wave_active, eff_rem = get_wave_info(now)

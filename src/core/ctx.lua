@@ -1,4 +1,5 @@
 local M = {
+	UMBRELLA_COMPAT = true,
 	in_game = false,
 	now = 0,
 	dota_time = 0,
@@ -21,12 +22,83 @@ local M = {
 
 local last_me = nil
 local next_ping_at = 0
+local next_assigned_at = 0
+local assigned_heroes = {}
+local assigned_team = {}
+local extra_heroes = {}
+local seen_heroes = {}
 local MOD_LS_INFEST = "modifier_life_stealer_infest_custom"
 local MOD_LS_LEG_CREEP = "modifier_life_stealer_infest_custom_legendary_creep"
 local MOD_TEST_HERO = "modifier_test_hero_custom"
+local MOD_ILLUSION = "modifier_illusion"
 
 function M.is_illusion(h)
-	return NPC.IsIllusion(h) and not NPC.HasModifier(h, MOD_TEST_HERO)
+	if h == nil or NPC.HasModifier(h, MOD_TEST_HERO) then
+		return false
+	end
+	if not M.UMBRELLA_COMPAT then
+		return NPC.IsIllusion(h)
+	end
+	return NPC.HasModifier(h, MOD_ILLUSION)
+end
+
+local function is_enemy_hero(h, me, my_team)
+	local ht = Entity.GetTeamNum(h)
+	if not M.UMBRELLA_COMPAT then
+		return ht ~= my_team
+	end
+	if ht ~= nil and ht ~= my_team then
+		return true
+	end
+	if not Entity.IsSameTeam(h, me) then
+		return true
+	end
+	local pt = assigned_team[h]
+	if pt ~= nil and pt >= 2 and my_team >= 2 and pt ~= my_team then
+		return true
+	end
+	return false
+end
+
+local function clear_map(tbl)
+	for k in pairs(tbl) do
+		tbl[k] = nil
+	end
+end
+
+local function refresh_assigned(now, force)
+	if not force and now < next_assigned_at then
+		return
+	end
+	next_assigned_at = now + 0.50
+	clear_map(assigned_heroes)
+	clear_map(assigned_team)
+	clear_map(extra_heroes)
+	local players = Players.GetAll()
+	if players ~= nil then
+		for i = 1, #players do
+			local p = players[i]
+			if p ~= nil then
+				local h = Player.GetAssignedHero(p)
+				if h ~= nil and Entity.IsEntity(h) then
+					assigned_heroes[h] = true
+					assigned_team[h] = Entity.GetTeamNum(p)
+				end
+			end
+		end
+	end
+	local npcs = NPCs.GetAll()
+	if npcs ~= nil then
+		for i = 1, #npcs do
+			local u = npcs[i]
+			if u ~= nil and Entity.IsEntity(u) then
+				local un = NPC.GetUnitName(u)
+				if NPC.IsHero(u) or (un ~= nil and un:sub(1, 14) == "npc_dota_hero_") then
+					extra_heroes[u] = true
+				end
+			end
+		end
+	end
 end
 
 local function clear_tail(arr, used)
@@ -99,8 +171,10 @@ function M.update()
 		return false
 	end
 
+	local me_changed = false
 	if me ~= last_me then
 		last_me = me
+		me_changed = true
 		M.me_name = NPC.GetUnitName(me)
 		M.me_index = Entity.GetIndex(me)
 		M.me_player = Players.GetLocal()
@@ -116,21 +190,24 @@ function M.update()
 		M.ping = NetChannel.GetAvgLatency(Enum.Flow.FLOW_OUTGOING) or 0
 	end
 
+	local compat = M.UMBRELLA_COMPAT
+	if compat then
+		refresh_assigned(now, me_changed)
+		clear_map(seen_heroes)
+	end
+
 	local ec, ac, ah, mi = 0, 0, 0, 0
 	local my_team = M.me_team
-	local all_heroes = Heroes.GetAll()
-	for i = 1, #all_heroes do
-		local h = all_heroes[i]
-		if h ~= nil and M.is_mk_soldier(h) then
+
+	local function process_hero(h)
+		if h == nil then return end
+		if M.is_mk_soldier(h) then
 			-- Monkey King soldiers can appear as real hero entities.
-		elseif h ~= nil and not M.is_illusion(h) then
+		elseif not M.is_illusion(h) then
 			ah = ah + 1
 			M.all_heroes[ah] = h
 			if h ~= me and Entity.IsAlive(h) and not Entity.IsDormant(h) then
-				if Entity.GetTeamNum(h) == my_team then
-					ac = ac + 1
-					M.allies[ac] = h
-				else
+				if is_enemy_hero(h, me, my_team) then
 					ec = ec + 1
 					M.enemies[ec] = h
 					if NPC.GetUnitName(h) == "npc_dota_hero_life_stealer" and NPC.HasModifier(h, MOD_LS_INFEST) then
@@ -146,12 +223,40 @@ function M.update()
 							end
 						end
 					end
+				else
+					ac = ac + 1
+					M.allies[ac] = h
 				end
 			end
-		elseif h ~= nil and Entity.IsAlive(h) and not Entity.IsDormant(h)
+		elseif Entity.IsAlive(h) and not Entity.IsDormant(h)
 			and Entity.GetTeamNum(h) == my_team and (M.me_pid < 0 or NPC.IsControllableByPlayer(h, M.me_pid)) then
 			mi = mi + 1
 			M.my_illusions[mi] = h
+		end
+	end
+
+	local all_heroes = Heroes.GetAll()
+	for i = 1, #all_heroes do
+		local h = all_heroes[i]
+		if h ~= nil then
+			if compat then
+				seen_heroes[h] = true
+			end
+			process_hero(h)
+		end
+	end
+	if compat then
+		for h in pairs(assigned_heroes) do
+			if not seen_heroes[h] and Entity.IsEntity(h) then
+				seen_heroes[h] = true
+				process_hero(h)
+			end
+		end
+		for h in pairs(extra_heroes) do
+			if not seen_heroes[h] and Entity.IsEntity(h) then
+				seen_heroes[h] = true
+				process_hero(h)
+			end
 		end
 	end
 	clear_tail(M.enemies, ec)
@@ -177,6 +282,11 @@ function M.reset()
 	M.ping = 0
 	last_me = nil
 	next_ping_at = 0
+	next_assigned_at = 0
+	clear_map(assigned_heroes)
+	clear_map(assigned_team)
+	clear_map(extra_heroes)
+	clear_map(seen_heroes)
 	clear_tail(M.enemies, 0)
 	clear_tail(M.allies, 0)
 	clear_tail(M.all_heroes, 0)

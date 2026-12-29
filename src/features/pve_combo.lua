@@ -2,6 +2,8 @@ local cfg = use("core.cfg")
 local orders = use("core.orders")
 local farm_core = use("core.farm_core")
 local combat = use("heroes.combat_core")
+local ctx_mod = use("core.ctx")
+local log = use("core.log")
 
 local M = {}
 
@@ -10,6 +12,7 @@ local ITEM_PFX = "it" .. "em_"
 local K = {
 	TEAM_CUSTOM_5 = 10,
 	TEAM_ENEMY = Enum.TeamType.TEAM_ENEMY,
+	TEAM_BOTH = Enum.TeamType.TEAM_BOTH,
 	AB_BEH = Enum.AbilityBehavior,
 	MOD_ST = Enum.ModifierState,
 	TT_FRIEND = Enum.TargetTeam.DOTA_UNIT_TARGET_TEAM_FRIENDLY,
@@ -261,6 +264,7 @@ local ST = {
 	draw_tgt = nil,
 	draw_label = "WAVE",
 	next_micro_t = 0,
+	next_diag_t = 0,
 }
 
 local function get_active_hcfg(me_name)
@@ -304,7 +308,14 @@ function M.is_wave_creep(u)
 	if u == nil then return false end
 	if NPC.HasModifier(u, K.MOD_WAVE) then return true end
 	if Entity.GetTeamNum(u) == K.TEAM_CUSTOM_5 then return true end
-	return NPC.IsLaneCreep(u)
+	if NPC.IsLaneCreep(u) then return true end
+	if ctx_mod.UMBRELLA_COMPAT then
+		local un = NPC.GetUnitName(u)
+		if un ~= nil and (un:sub(1, 15) == "npc_dota_creep_" or un:find("_siege", 1, true) ~= nil) then
+			return true
+		end
+	end
+	return false
 end
 
 function M.is_patrol(u)
@@ -317,7 +328,10 @@ end
 function M.collect_pack(me, center, radius, include_patrols, include_neutrals)
 	local pack = {}
 	if me == nil or center == nil then return pack, false end
-	local raw = NPCs.InRadius(center, radius or 1200, Entity.GetTeamNum(me), K.TEAM_ENEMY, true, true)
+	local my_team = Entity.GetTeamNum(me)
+	local r = radius or 1200
+	local used_both = ctx_mod.UMBRELLA_COMPAT
+	local raw = NPCs.InRadius(center, r, my_team, used_both and K.TEAM_BOTH or K.TEAM_ENEMY, true, true)
 	if raw == nil then return pack, false end
 
 	local primary = {}
@@ -327,8 +341,10 @@ function M.collect_pack(me, center, radius, include_patrols, include_neutrals)
 
 	for i = 1, #raw do
 		local u = raw[i]
-		if u ~= nil and u ~= me and Entity.IsAlive(u) and not Entity.IsDormant(u)
-			and not NPC.IsHero(u) and not NPC.IsIllusion(u) and not NPC.IsStructure(u)
+		if u ~= nil and u ~= me
+			and (not used_both or Entity.GetTeamNum(u) ~= my_team or not Entity.IsSameTeam(u, me))
+			and Entity.IsAlive(u) and not Entity.IsDormant(u)
+			and not NPC.IsHero(u) and not ctx_mod.is_illusion(u) and not NPC.IsStructure(u)
 			and not NPC.IsWard(u) and not NPC.IsCourier(u) and not NPC.IsWaitingToSpawn(u)
 			and NPC.IsVisible(u)
 			and not NPC.HasState(u, K.MOD_ST.MODIFIER_STATE_INVULNERABLE)
@@ -997,6 +1013,51 @@ local function has_enemy_hero_in_range(ctx, range)
 	return false
 end
 
+local function log_no_pack_diag(me, ctx, center, radius)
+	local now = ctx.now
+	if not cfg.v.core.debug or now < ST.next_diag_t then return end
+	ST.next_diag_t = now + 5.0
+	local my_team = Entity.GetTeamNum(me)
+	local raw_en = NPCs.InRadius(center, radius, my_team, K.TEAM_ENEMY, true, true)
+	local raw_both = NPCs.InRadius(center, radius, my_team, K.TEAM_BOTH, true, true)
+	local n_en = raw_en and #raw_en or 0
+	local n_both = raw_both and #raw_both or 0
+	local samples = {}
+	local sn = 0
+	if raw_both ~= nil then
+		for i = 1, #raw_both do
+			if sn >= 3 then break end
+			local u = raw_both[i]
+			if u ~= nil and u ~= me and Entity.IsAlive(u) then
+				sn = sn + 1
+				local un = NPC.GetUnitName(u) or "?"
+				samples[sn] = string.format(
+					"%s(tm=%s,st=%d,h=%d,il=%d,mi=%d,vis=%d,b=%d,w=%d)",
+					un,
+					tostring(Entity.GetTeamNum(u)),
+					Entity.IsSameTeam(u, me) and 1 or 0,
+					NPC.IsHero(u) and 1 or 0,
+					NPC.IsIllusion(u) and 1 or 0,
+					NPC.HasModifier(u, "modifier_illusion") and 1 or 0,
+					NPC.IsVisible(u) and 1 or 0,
+					M.is_boss(u) and 1 or 0,
+					M.is_wave_creep(u) and 1 or 0
+				)
+			end
+		end
+	end
+	local samples_str = sn > 0 and table.concat(samples, ";") or "none"
+	local diag = {
+		me_tm = my_team,
+		me_il = NPC.IsIllusion(me) and 1 or 0,
+		compat = ctx_mod.UMBRELLA_COMPAT and 1 or 0,
+		raw_en = n_en,
+		raw_both = n_both,
+		s = samples_str,
+	}
+	log.info("pve no pack", diag)
+end
+
 function M.on_update(ctx)
 	local pve = cfg.v.pve
 	if not pve.enabled or not ctx.in_game or not ctx.me_alive or ctx.me == nil then
@@ -1019,8 +1080,11 @@ function M.on_update(ctx)
 	end
 
 	local me = ctx.me
-	local pack = M.collect_pack(me, Vector(ctx.me_x, ctx.me_y, ctx.me_z), pve.range or 1200, pve.include_patrols, pve.include_neutrals)
+	local center = Vector(ctx.me_x, ctx.me_y, ctx.me_z)
+	local pve_r = pve.range or 1200
+	local pack = M.collect_pack(me, center, pve_r, pve.include_patrols, pve.include_neutrals)
 	if #pack == 0 then
+		log_no_pack_diag(me, ctx, center, pve_r)
 		ST.draw_tgt = nil
 		return
 	end
@@ -1063,6 +1127,7 @@ function M.on_game_end()
 	ST.draw_tgt = nil
 	ST.draw_label = "WAVE"
 	ST.next_micro_t = 0
+	ST.next_diag_t = 0
 end
 
 return M
