@@ -137,35 +137,107 @@ local function write_file(path, text)
 	return true, nil
 end
 
-local function resolve_script_path()
-	if ST.script_path ~= nil then
-		return ST.script_path ~= false and ST.script_path or nil
+local function get_pathlib()
+	local pl = (type(_G) == "table") and _G["pathlib"] or nil
+	if type(pl) == "table" and type(pl.listdir) == "function" then
+		return pl
 	end
+	local ok, mod = pcall(require, "pathlib")
+	if ok and type(mod) == "table" and type(mod.listdir) == "function" then
+		return mod
+	end
+	return nil
+end
+
+local function is_bundle_source(src)
+	if type(src) ~= "string" then return false end
+	return src:find("Built automatically by tools/build.py", 1, true) ~= nil
+		and src:find('return use("main")', math.max(1, #src - 250), true) ~= nil
+end
+
+local function resolve_script_path()
+	local fallback_bundle = nil
+	local function check_candidate(p)
+		if type(p) ~= "string" or p == "" then return nil end
+		local src = read_file(p)
+		if not is_bundle_source(src) then return nil end
+		local ver = src:match('__cache%["core%.ver"%]%s*=%s*"v?([^"]+)"')
+		if ver == LOCAL_VER then
+			ST.script_path = p
+			return p
+		end
+		if fallback_bundle == nil then
+			fallback_bundle = p
+		end
+		return nil
+	end
+
+	if type(ST.script_path) == "string" then
+		local cached = check_candidate(ST.script_path)
+		if cached ~= nil then return cached, nil end
+		ST.script_path = nil
+	end
+
+	local dir = get_cheat_dir():gsub("/", "\\")
+	local scripts_dir = dir ~= "" and (dir .. "\\scripts") or ""
+
 	if type(debug) == "table" and type(debug.getinfo) == "function" then
 		local inf = debug.getinfo(1, "S")
 		if type(inf) == "table" and type(inf.source) == "string" then
-			local s = inf.source:match("^@%s*(.+%.lua)%s*$")
-			if s ~= nil and type(io) == "table" and type(io.open) == "function" then
-				local f = io.open(s, "rb")
-				if f ~= nil then
-					f:close()
-					ST.script_path = s
-					return s
+			local s = inf.source:match("^@?%s*(.+%.lua)%s*$")
+			if s ~= nil then
+				s = s:gsub("/", "\\")
+				local hit = check_candidate(s)
+				if hit ~= nil then return hit, nil end
+				if scripts_dir ~= "" then
+					hit = check_candidate(scripts_dir .. "\\" .. s)
+					if hit ~= nil then return hit, nil end
+					hit = check_candidate(dir .. "\\" .. s)
+					if hit ~= nil then return hit, nil end
+					local base = s:match("([^\\]+%.lua)$")
+					if base ~= nil then
+						hit = check_candidate(scripts_dir .. "\\" .. base)
+						if hit ~= nil then return hit, nil end
+					end
 				end
 			end
 		end
 	end
-	local dir = get_cheat_dir()
-	if dir ~= "" then
-		local p = dir .. "\\scripts\\dota1x6_next.lua"
-		local src = read_file(p)
-		if src and src:find("Built automatically by tools/build.py", 1, true) and src:find('return use("main")', math.max(1, #src - 250), true) then
-			ST.script_path = p
-			return p
+
+	if dir == "" then
+		return nil, "no_cheat_dir"
+	end
+
+	local hit = check_candidate(scripts_dir .. "\\dota1x6_next.lua")
+	if hit ~= nil then return hit, nil end
+
+	local pl = get_pathlib()
+	if pl ~= nil then
+		local ok, entries = pcall(pl.listdir, scripts_dir)
+		if ok and type(entries) == "table" then
+			for i = 1, #entries do
+				local raw_entry = entries[i]
+				local entry = type(raw_entry) == "string" and raw_entry or (raw_entry ~= nil and tostring(raw_entry) or "")
+				if entry:lower():sub(-4) == ".lua" then
+					local full = entry:find("[:\\/]") and entry or (scripts_dir .. "\\" .. entry)
+					hit = check_candidate(full)
+					if hit ~= nil then return hit, nil end
+				end
+			end
 		end
 	end
-	ST.script_path = false
-	return nil
+
+	for i = 1, 20 do
+		hit = check_candidate(scripts_dir .. "\\dota1x6_next (" .. i .. ").lua")
+		if hit ~= nil then return hit, nil end
+		hit = check_candidate(scripts_dir .. "\\dota1x6_next(" .. i .. ").lua")
+		if hit ~= nil then return hit, nil end
+	end
+
+	if fallback_bundle ~= nil then
+		return fallback_bundle, nil
+	end
+	return nil, "not_found"
 end
 
 local function rekey_int_map(m)
@@ -470,10 +542,14 @@ end
 local function install_downloaded_body(res, target_ver, url, is_fallback)
 	local st, body, dl_ver = process_download_res(res, target_ver, url, is_fallback)
 	if st ~= "write" then return st end
-	local path = resolve_script_path()
+	local path, path_err = resolve_script_path()
 	if path == nil then
-		log.info("script update path unresolved", { version = LOCAL_VER })
-		set_script_status(is_ru() and "Папка Umbrella недоступна" or "Cheat directory unavailable")
+		log.info("script update path unresolved", { version = LOCAL_VER, reason = tostring(path_err), dir = get_cheat_dir() })
+		if path_err == "no_cheat_dir" then
+			set_script_status(is_ru() and "Папка Umbrella недоступна" or "Cheat directory unavailable")
+		else
+			set_script_status(is_ru() and "Файл скрипта не найден в scripts/" or "Script file not found in scripts/")
+		end
 		return "done"
 	end
 	local current = read_file(path)
