@@ -356,7 +356,7 @@ return {
 	x6_hero_use_bkb_tip = "Автоматически нажимать Black King Bar или Minotaur Horn в начале комбо",
 	x6_hero_orbwalk = "Орбволк",
 	x6_hero_draw_target = "Индикатор цели",
-	x6_hero_draw_target_tip = "Показывать линию со стрелкой, кольцо у ног и имя цели комбо",
+	x6_hero_draw_target_tip = "Показывать 3D-линию и метку на земле под целью комбо (в стиле Umbrella)",
 
 	x6_hero_spells = "Способности",
 	x6_hero_spells_tip = "Включает и отключает способности в комбо (синхронизировано с плашками на HUD)",

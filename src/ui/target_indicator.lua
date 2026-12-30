@@ -1,112 +1,87 @@
-local log = use("core.log")
 local M = {}
 
-local function palette(r, g, b)
-	return {
-		glow = Color(r, g, b, 48),
-		edge = Color(r, g, b, 135),
-		ink = Color(r, g, b, 245),
-	}
-end
+local PARTICLE_PATH = "particles/ui_mouseactions/range_finder_tower_aoe.vpcf"
+local ATTACH = Enum.ParticleAttachment.PATTACH_ABSORIGIN_FOLLOW
+local ONE_VEC = Vector(1, 0, 0)
+local SLOT_KEYS = { "main", "clone", "pve" }
 
-local HERO = palette(255, 91, 87)
-local CLONE = palette(91, 202, 255)
-local PVE = palette(255, 185, 71)
-local DARK = Color(8, 10, 16, 185)
-local TOP = Color(32, 36, 45, 245)
-local BOTTOM = Color(13, 16, 23, 243)
-local WHITE = Color(248, 249, 253, 255)
-local ROUND = Enum.DrawFlags.RoundCornersAll
-local font
-local tags = { main = {}, Arc = {}, Clone = {}, both = {}, pve = {} }
+local slots = {
+	main = { p = nil, unit = nil, target = nil, seen = 0 },
+	clone = { p = nil, unit = nil, target = nil, seen = 0 },
+	pve = { p = nil, unit = nil, target = nil, seen = 0 },
+}
+local frame_id = 0
+local active_count = 0
 
-local function draw_link(unit, dest, style, phase, scale)
-	local src, visible = Render.WorldToScreen(Entity.GetAbsOrigin(unit))
-	if not visible then return end
-	local dx, dy = dest.x - src.x, dest.y - src.y
-	local dist = math.sqrt(dx * dx + dy * dy)
-	local span = dist - 24 * scale
-	if span < 4 * scale then return end
-	dx, dy = dx / dist, dy / dist
-	local a = Vec2(src.x + dx * 10 * scale, src.y + dy * 10 * scale)
-	local b = Vec2(dest.x - dx * 14 * scale, dest.y - dy * 14 * scale)
-	Render.Line(a, b, DARK, 3.5 * scale)
-	Render.Line(a, b, style.glow, 7 * scale)
-	Render.Line(a, b, style.ink, 1.6 * scale)
-	if span < 24 * scale then return end
-
-	local travel = 9 * scale + phase * (span - 12 * scale)
-	local tip = Vec2(a.x + dx * travel, a.y + dy * travel)
-	local arrow = scale * math.min(1, phase * 8, (1 - phase) * 8)
-	if arrow < 0.2 then return end
-	local bx, by = tip.x - dx * 7 * arrow, tip.y - dy * 7 * arrow
-	local left = Vec2(bx - dy * 4 * arrow, by + dx * 4 * arrow)
-	local right = Vec2(bx + dy * 4 * arrow, by - dx * 4 * arrow)
-	Render.Line(left, tip, DARK, 4 * arrow)
-	Render.Line(right, tip, DARK, 4 * arrow)
-	Render.Line(left, tip, WHITE, 2 * arrow)
-	Render.Line(right, tip, WHITE, 2 * arrow)
-end
-
-local function tag_for(target, role, pve, both, size)
-	local bucket = pve and tags.pve or both and tags.both or tags[role] or tags.main
-	local key = pve and role or NPC.GetUnitName(target)
-	if not key or key == "" then return end
-	local tag = bucket[key]
-	if tag and tag.size == size then return tag end
-	local text = key
-	if not pve then
-		text = GameLocalizer and GameLocalizer.FindNPC and GameLocalizer.FindNPC(key)
-		if not text or text == "" or text == key or text:sub(1, 1) == "#" then
-			text = key:gsub("^npc_dota_hero_", ""):gsub("^npc_dota_", ""):gsub("_", " ")
+local function destroy_slot(s)
+	if s.p ~= nil then
+		Particle.Destroy(s.p)
+		s.p = nil
+		s.unit = nil
+		s.target = nil
+		if active_count > 0 then
+			active_count = active_count - 1
 		end
-		if both then text = "Arc + Clone   " .. text
-		elseif role then text = role .. "   " .. text end
 	end
-	if not font then font = Render.LoadFont("Segoe UI", Enum.FontCreate.FONTFLAG_ANTIALIAS, 600) end
-	local extent = Render.TextSize(font, size, text)
-	tag = { text = text, size = size, w = extent.x, h = extent.y }
-	bucket[key] = tag
-	return tag
+end
+
+local function update_slot(key, unit, target)
+	if not unit or not target then return end
+	local src = Entity.GetAbsOrigin(unit)
+	local dst = Entity.GetAbsOrigin(target)
+	if not src or not dst then return end
+	local s = slots[key]
+	if s.p == nil or s.unit ~= unit or s.target ~= target then
+		destroy_slot(s)
+		local p = Particle.Create(PARTICLE_PATH, ATTACH, target)
+		if p == nil or p < 0 then return end
+		s.p = p
+		s.unit = unit
+		s.target = target
+		active_count = active_count + 1
+		Particle.SetControlPoint(p, 2, src)
+		Particle.SetControlPoint(p, 6, ONE_VEC)
+		Particle.SetControlPoint(p, 7, dst)
+	else
+		Particle.SetControlPoint(s.p, 2, src)
+		Particle.SetControlPoint(s.p, 7, dst)
+	end
+	s.seen = frame_id
+end
+
+function M.begin_frame()
+	frame_id = frame_id + 1
+end
+
+function M.end_frame()
+	if active_count == 0 then return end
+	for i = 1, #SLOT_KEYS do
+		local s = slots[SLOT_KEYS[i]]
+		if s.p ~= nil and s.seen ~= frame_id then
+			destroy_slot(s)
+		end
+	end
 end
 
 function M.draw(unit, target, role, pve, shared_clone)
-	local pos = Entity.GetAbsOrigin(target)
-	local feet, visible = Render.WorldToScreen(pos)
-	if not visible then return end
-	local screen = Render.ScreenSize()
-	local scale = math.max(0.9, math.min(1.6, screen.y / 1080))
-	local style = pve and PVE or role == "Clone" and CLONE or HERO
-	local phase = (log.now() * 1.25) % 1
-	draw_link(unit, feet, style, phase, scale)
-	if shared_clone then draw_link(shared_clone, feet, CLONE, phase, scale) end
-	local radius = 12 * scale
-	Render.Circle(feet, radius, DARK, 4 * scale)
-	Render.Circle(feet, radius, style.glow, 6 * scale)
-	Render.Circle(feet, radius, style.ink, 2 * scale, 12, 0.43, true)
-	Render.Circle(feet, radius, shared_clone and CLONE.ink or style.ink, 2 * scale, 192, 0.43, true)
-
-	-- Reserve the row immediately above HP for Chain Control and Lethal HUD.
-	local offset = NPC.GetHealthBarOffset(target, true) or 140
-	local bar, on_screen = Render.WorldToScreen(Vector(pos.x, pos.y, pos.z + offset + 38))
-	if not on_screen then return end
-	local tag = tag_for(target, role, pve, shared_clone, math.floor(12 * scale + 0.5))
-	if not tag then return end
-	local w, h = math.ceil(tag.w + 29 * scale), math.ceil(22 * scale)
-	local x = math.floor(math.max(3, math.min(screen.x - w - 3, bar.x - w * 0.5)))
-	local y = math.floor(bar.y - 25 * scale - h)
-	if y < 3 then return end
-	local a, b = Vec2(x, y), Vec2(x + w, y + h)
-	Render.Gradient(a, b, TOP, TOP, BOTTOM, BOTTOM, h * 0.5, ROUND)
-	Render.Rect(a, b, style.edge, h * 0.5, ROUND, 1)
-	local dot = Vec2(x + 10 * scale, y + h * 0.5)
-	Render.FilledCircle(dot, 5 * scale, style.glow)
-	Render.FilledCircle(dot, 2.8 * scale, style.ink)
-	Render.Text(font, tag.size, tag.text, Vec2(x + math.floor(19 * scale), y + math.floor((h - tag.h) * 0.5)), WHITE)
+	if pve then
+		update_slot("pve", unit, target)
+	elseif role == "Clone" then
+		update_slot("clone", unit, target)
+	else
+		update_slot("main", unit, target)
+		if shared_clone ~= nil and Entity.IsEntity(shared_clone) and Entity.IsAlive(shared_clone) then
+			update_slot("clone", shared_clone, target)
+		end
+	end
 end
 
 function M.reset()
-	tags = { main = {}, Arc = {}, Clone = {}, both = {}, pve = {} }
+	if active_count == 0 then return end
+	for i = 1, #SLOT_KEYS do
+		destroy_slot(slots[SLOT_KEYS[i]])
+	end
+	active_count = 0
 end
 
 return M

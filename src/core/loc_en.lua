@@ -356,7 +356,7 @@ return {
 	x6_hero_use_bkb_tip = "Automatically activate Black King Bar or Minotaur Horn at the start of combo",
 	x6_hero_orbwalk = "Orbwalk",
 	x6_hero_draw_target = "Target Indicator",
-	x6_hero_draw_target_tip = "Show a directional line, a ring at the target's feet and the combo target's name",
+	x6_hero_draw_target_tip = "Show a 3D targeting line and ground mark on the combo target (Umbrella style)",
 	x6_hero_spells = "Abilities",
 	x6_hero_spells_tip = "Toggle abilities allowed in combo (synced with HUD badges)",
 	x6_grp_hero_leg = "Legendary / Scepter",

@@ -9,6 +9,7 @@ local router = use("core.router")
 local recorder = use("core.recorder")
 local update_banner = use("ui.update_banner")
 local hud_toggles = use("ui.hud_toggles")
+local target_indicator = use("ui.target_indicator")
 local menu = use("ui.menu")
 local overlay = use("features.overlay")
 local lethal_hud = use("features.lethal_hud")
@@ -203,8 +204,11 @@ function script.OnScriptsLoaded()
 end
 
 function script.OnPreReload()
-	if active_instance then use("core.humanizer").stop_check("reload") end
-	if active_instance then umbrella.on_game_end() end
+	if active_instance then
+		target_indicator.reset()
+		use("core.humanizer").stop_check("reload")
+		umbrella.on_game_end()
+	end
 	if active_instance and type(_G) == "table" and _G["__X6_NEXT_ACTIVE"] == INSTANCE_ID then
 		_G["__X6_NEXT_ACTIVE"] = nil
 	end
@@ -253,18 +257,27 @@ end
 function script.OnDraw()
 	if not is_active_instance() then return end
 	update_banner.on_draw()
-	if not cfg.v.core.enabled then return end
-	if Engine.GetUIState() ~= Enum.UIState.DOTA_GAME_UI_DOTA_INGAME then return end
+	if not cfg.v.core.enabled then
+		target_indicator.reset()
+		return
+	end
+	if Engine.GetUIState() ~= Enum.UIState.DOTA_GAME_UI_DOTA_INGAME then
+		target_indicator.reset()
+		return
+	end
+	target_indicator.begin_frame()
 	local prof_on = cfg.v.core.profiler
 	if prof_on then
 		local t0 = log.now()
 		router.dispatch_profiled("on_draw", ctx)
+		target_indicator.end_frame()
 		local now = log.now()
 		log.prof_sample("draw", now - t0)
 		log.prof_snapshot(now)
 		log.prof_draw()
 	else
 		router.dispatch("on_draw", ctx)
+		target_indicator.end_frame()
 	end
 end
 
