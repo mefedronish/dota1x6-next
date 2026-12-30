@@ -57,23 +57,6 @@ local K = {
 		[ITEM_PFX .. "glimmer_cape"] = true,
 	},
 	ITEM_SLOTS = { 0, 1, 2, 3, 4, 5, 16 },
-	GRAY_IDS = {
-		"modifier_up_damage",
-		"modifier_up_health",
-		"modifier_up_mana",
-		"modifier_up_armor",
-		"modifier_up_stats",
-		"modifier_up_spelldamage",
-		"modifier_up_movespeed",
-		"modifier_up_lifesteal",
-		"modifier_up_speed",
-		"modifier_up_income",
-		"modifier_up_magicresist",
-		"modifier_up_aoe_damage",
-		"modifier_up_javelin",
-		"modifier_up_spell_proc",
-		"modifier_up_control_shield",
-	},
 	TEAM_CUSTOM_5 = 10,
 	PATROL_CREEPS = {
 		patrol_melee_good = true,
@@ -221,19 +204,11 @@ local ST = {
 	midas_cache = {},
 	seen = {},
 	seen_ver = 0,
-	next_draft_check = 0,
-	draft_turn_at = 0,
-	draft_next_try = 0,
-	draft_tries = 0,
-	draft_last_hero = nil,
 	muerta_target = nil,
 	next_treas_scan = 0,
 	next_dig_cast = 0,
 	kunkka_pos = nil,
 	kunkka_seq = 0,
-	last_choise_seq = 0,
-	gray_seq_tries = 0,
-	gray_cd_until = 0,
 	fonts_ok = false,
 	f_bold = 0,
 }
@@ -813,99 +788,6 @@ function F.tick_orbs(ctx)
 	end
 end
 
-function F.value_in_table(tbl, val)
-	if type(tbl) ~= "table" then return false end
-	for _, v in pairs(tbl) do
-		if v == val then return true end
-	end
-	return false
-end
-
-function F.tick_draft(now)
-	local u = cfg.v.utility
-	local in_game = Engine.IsInGame()
-	local in_session = in_game or Engine.GetUIState() == Enum.UIState.DOTA_GAME_UI_DOTA_INGAME
-	if not u.enabled or not u.draft or not in_session then
-		ST.draft_turn_at = 0
-		ST.draft_tries = 0
-		ST.draft_last_hero = nil
-		return
-	end
-	if in_game and Heroes.GetLocal() ~= nil then
-		ST.draft_turn_at = 0
-		ST.draft_tries = 0
-		ST.draft_last_hero = nil
-		return
-	end
-	if now < ST.next_draft_check then return end
-	ST.next_draft_check = now + 0.25
-
-	local cp = net.data.custom_pick
-	if type(cp) ~= "table" then return end
-	if type(cp.pick_state) == "table" and cp.pick_state.in_progress == false then
-		ST.draft_turn_at = 0
-		return
-	end
-
-	local lp = net.data.local_player_id
-	local lt = net.data.local_team
-	if lp == nil or lp < 0 or lt == nil or lt < 0 then return end
-
-	local active = cp.active_player
-	if type(active) ~= "table" or tonumber(active.current_team) ~= lt then
-		ST.draft_turn_at = 0
-		ST.draft_tries = 0
-		ST.draft_last_hero = nil
-		return
-	end
-
-	local lobby = cp.player_lobby
-	local lp_map = type(lobby) == "table" and lobby.lobby_players or nil
-	local me_lobby = type(lp_map) == "table" and lp_map[tostring(lp)] or nil
-	if type(me_lobby) ~= "table" or me_lobby.picked_hero ~= nil then
-		ST.draft_turn_at = 0
-		ST.draft_tries = 0
-		ST.draft_last_hero = nil
-		return
-	end
-
-	if ST.draft_turn_at == 0 then
-		ST.draft_turn_at = now
-	end
-	if (now - ST.draft_turn_at) < (u.draft_delay or 0.6) or now < ST.draft_next_try then
-		return
-	end
-
-	local same_heroes = type(cp.game_mode) == "table" and (cp.game_mode.same_heroes == 1 or cp.game_mode.same_heroes == true)
-	local picked = type(cp.player_list) == "table" and cp.player_list.picked_heroes or nil
-	local banned = cp.banned_heroes
-
-	local list = u.draft_heroes
-	local pick_unit = nil
-	if type(list) == "table" then
-		for i = 1, #list do
-			local cand = list[i]
-			if type(cand) == "string" and cand ~= "" and not F.value_in_table(banned, cand) and (same_heroes or not F.value_in_table(picked, cand)) then
-				pick_unit = cand
-				break
-			end
-		end
-	end
-
-	if pick_unit ~= nil then
-		if pick_unit ~= ST.draft_last_hero then
-			ST.draft_last_hero = pick_unit
-			ST.draft_tries = 0
-		end
-		if ST.draft_tries >= 3 then return end
-		ST.draft_tries = ST.draft_tries + 1
-		ST.draft_next_try = now + 1.5
-		if net.send_custom("chose_hero", { hero = pick_unit }) then
-			log.info("auto draft pick", { hero = pick_unit, try = ST.draft_tries })
-		end
-	end
-end
-
 function F.has_enemy_near(ctx, radius)
 	local r_sq = radius * radius
 	local enemies = ctx.enemies
@@ -1016,59 +898,6 @@ function F.draw_treasure(ctx)
 	Render.FilledRect(Vec2(bx, by), Vec2(bx + tsz.x + 12, by + 18), C.BG, 5, Enum.DrawFlags.RoundCornersAll)
 	Render.Rect(Vec2(bx, by), Vec2(bx + tsz.x + 12, by + 18), C.GOLD, 5, Enum.DrawFlags.RoundCornersAll, 1)
 	Render.Text(ST.f_bold, 11, txt, Vec2(bx + 6, by + 3), C.GOLD)
-end
-
-function F.tick_gray_prio(ctx)
-	local u = cfg.v.utility
-	if not u.gray_autopick then return end
-	if ctx.now < ST.gray_cd_until then return end
-	local want_cfg = (u.gray_prio ~= nil and u.gray_prio > 0) and K.GRAY_IDS[u.gray_prio] or nil
-
-	local ch = net.data.choise
-	if type(ch) ~= "table" or ch.rarity ~= "gray" or type(ch.choise) ~= "table" or #ch.choise == 0 then
-		return
-	end
-	if ch.seq ~= ST.last_choise_seq then
-		ST.last_choise_seq = ch.seq
-		ST.gray_seq_tries = 0
-	end
-	if ST.gray_seq_tries >= 3 then return end
-
-	local lp = net.data.local_player_id
-	local upg_entry = (lp ~= nil and lp >= 0) and net.data.upgrades[tostring(lp)] or nil
-	local raw_prio = type(upg_entry) == "table" and upg_entry.priority or nil
-	local pinned = (type(raw_prio) == "string" and raw_prio ~= "") and raw_prio or nil
-
-	local want_id, send_prio
-	if pinned ~= nil then
-		want_id = pinned
-		send_prio = 0
-	else
-		if want_cfg == nil then return end
-		want_id = want_cfg
-		send_prio = 1
-	end
-	if F.has_enemy_near(ctx, 800) then return end
-
-	local match_idx = nil
-	for i = 1, #ch.choise do
-		local c = ch.choise[i]
-		if type(c) == "table" and c.name == want_id then
-			match_idx = tonumber(c.idx)
-			break
-		end
-	end
-	if match_idx == nil then return end
-
-	local pnl = net.find_panel("Cards") or net.find_panel("ChoiseSmallPanel")
-	ST.gray_seq_tries = ST.gray_seq_tries + 1
-	if net.send_custom("activate_choise", { chosen = match_idx, priority = send_prio }, pnl) then
-		ST.gray_cd_until = ctx.now + 1.2
-		log.info("gray priority sent", { talent = want_id, chosen = match_idx, priority = send_prio, try = ST.gray_seq_tries })
-	else
-		ST.gray_cd_until = ctx.now + 0.5
-		log.info("gray priority send failed", { talent = want_id, chosen = match_idx, try = ST.gray_seq_tries })
-	end
 end
 
 function M.on_modifier_create(entity, modifier)
@@ -1277,12 +1106,7 @@ function M.on_update(ctx)
 	F.tick_orbs(ctx)
 	F.tick_courier_burst(ctx)
 	F.tick_treasure(ctx)
-	F.tick_gray_prio(ctx)
 	farm_core.tick_illusions(ctx)
-end
-
-function M.on_update_ex(now)
-	F.tick_draft(now)
 end
 
 function M.on_draw(ctx)
@@ -1325,19 +1149,11 @@ function M.on_game_end()
 	ST.logged_no_courier = false
 	ST.seen = {}
 	ST.seen_ver = 0
-	ST.next_draft_check = 0
-	ST.draft_turn_at = 0
-	ST.draft_next_try = 0
-	ST.draft_tries = 0
-	ST.draft_last_hero = nil
 	ST.muerta_target = nil
 	ST.next_treas_scan = 0
 	ST.next_dig_cast = 0
 	ST.kunkka_pos = nil
 	ST.kunkka_seq = 0
-	ST.last_choise_seq = 0
-	ST.gray_seq_tries = 0
-	ST.gray_cd_until = 0
 end
 
 return M

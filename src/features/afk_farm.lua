@@ -399,9 +399,25 @@ function M.on_particle_create(data)
 	end
 end
 
+local function order_hits_me(data, me)
+	if data.npc == me then return true end
+	local issuer, I = data.orderIssuer, Enum.PlayerOrderIssuer
+	if issuer == I.DOTA_ORDER_ISSUER_HERO_ONLY then return true end
+	if issuer == I.DOTA_ORDER_ISSUER_SELECTED_UNITS and ctx_mod.me_player ~= nil then
+		local sel = Player.GetSelectedUnits(ctx_mod.me_player)
+		if sel ~= nil then
+			for i = 1, #sel do
+				if sel[i] == me then return true end
+			end
+		end
+	end
+	return false
+end
+
 function M.on_order(data)
-	if not M.is_active() or data == nil or data.npc ~= ctx_mod.me then return true end
+	if not M.is_active() or data == nil or ctx_mod.me == nil then return true end
 	if data.identifier ~= nil and data.identifier ~= "" then return true end
+	if not order_hits_me(data, ctx_mod.me) then return true end
 	local o = data.order
 	if o == K.ORDER_MOVE or o == K.ORDER_MOVE_T or o == K.ORDER_ATK or o == K.ORDER_ATK_M
 		or o == K.ORDER_CAST_P or o == K.ORDER_CAST_T or o == K.ORDER_CAST_N

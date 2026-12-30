@@ -125,17 +125,17 @@ local function build_core(v, api)
 	local w_hud = cfg.switch(g_main, v.core, "hud_badges", "x6_core_hud_badges", true, "\u{f205}", "x6_core_hud_badges_tip")
 	local w_micro = cfg.switch(g_main, v.core, "auto_micro", "x6_core_auto_micro", true, "\u{f0c0}", "x6_core_auto_micro_tip")
 	local humanizer = use("core.humanizer")
-	local w_human = cfg.switch(g_main, v.core, "humanizer", "x6_core_humanizer", false, "\u{f256}", "x6_core_humanizer_tip", function()
+	local w_human = cfg.switch(g_main, v.core, "humanizer", "x6_core_humanizer", true, "\u{f256}", "x6_core_humanizer_tip", function()
 		humanizer.reset("toggle")
 		api.refresh_all()
 	end)
 	local h_gear = cfg.gear(w_human, "x6_gear_humanizer")
 	local w_queue = cfg.combo(h_gear, v.core, "humanizer_queue", "x6_humanizer_queue",
-		{ "x6_humanizer_keep", "x6_humanizer_move", "x6_humanizer_cast" }, 1, nil, "x6_humanizer_queue_tip")
+		{ "x6_humanizer_safe", "x6_humanizer_balance" }, 0, nil, "x6_humanizer_queue_tip")
 	local w_hold = cfg.slider(h_gear, v.core, "humanizer_pause_ms", "x6_humanizer_pause", 50, 1000, 250, "%d ms", nil, "x6_humanizer_pause_tip")
 	local w_stop = cfg.slider(h_gear, v.core, "humanizer_stop_ms", "x6_humanizer_stop", 0, 2000, 750, "%d ms", nil, "x6_humanizer_stop_tip")
 	local w_repeat = cfg.slider(h_gear, v.core, "humanizer_repeat_ms", "x6_humanizer_repeat", 0, 300, 120, "%d ms", nil, "x6_humanizer_repeat_tip")
-	local w_dodger = cfg.switch(h_gear, v.core, "humanizer_allow_dodger", "x6_humanizer_dodger", false, nil, "x6_humanizer_dodger_tip")
+	local w_dodger = cfg.switch(h_gear, v.core, "humanizer_allow_dodger", "x6_humanizer_dodger", true, nil, "x6_humanizer_dodger_tip")
 	local w_test = build_humanizer_check(h_gear, humanizer)
 
 	cfg.label(g_info, "x6_core_status_lbl", "\u{f05a}")
@@ -169,7 +169,7 @@ local function build_core(v, api)
 		w_hud:Disabled(not on)
 		w_micro:Disabled(not on)
 		w_human:Disabled(not on)
-		w_queue:Disabled(not on or not v.core.humanizer)
+		w_queue:Disabled(not on)
 		w_hold:Disabled(not on or not v.core.humanizer)
 		w_stop:Disabled(not on or not v.core.humanizer)
 		w_repeat:Disabled(not on or not v.core.humanizer)
@@ -207,6 +207,7 @@ local function build_items(v, api)
 	local ms_heal = cfg.multi_select_raw(g_heal, "x6_it_ms_heal", HEAL_ITEMS, true, "x6_it_ms_heal_tip")
 
 	local w_arm = cfg.switch(g_mech, it, "armlet_en", "x6_it_armlet", true, "\u{f004}", "x6_it_armlet_tip", on_sync)
+	w_arm:Unsafe(true)
 	use("ui.hud_toggles").register_armlet_switch(w_arm)
 	local gear_arm = cfg.gear(w_arm, "x6_it_g_armlet_hp")
 	local arm_deps = {
@@ -382,15 +383,12 @@ local function build_utility(v, api)
 	local page = api.make_tab("1x6 Next", "Utility", "\u{f0ad}")
 	local g_main = cfg.group(page, "x6_grp_util_main", Enum.GroupSide.Left)
 	local g_spec = cfg.group(page, "x6_grp_util_special", Enum.GroupSide.Right)
-	local util = use("features.utility")
 
 	local deps = {}
 	local midas_deps = {}
 	local dust_deps = {}
 	local orbs_deps = {}
-	local draft_deps = {}
 	local treas_deps = {}
-	local gray_deps = {}
 	local illu_deps = {}
 
 	local function sync()
@@ -402,12 +400,8 @@ local function build_utility(v, api)
 		for i = 1, #dust_deps do dust_deps[i]:Disabled(not d_on) end
 		local o_on = on and v.utility.orbs
 		for i = 1, #orbs_deps do orbs_deps[i]:Disabled(not o_on) end
-		local dr_on = on and v.utility.draft
-		for i = 1, #draft_deps do draft_deps[i]:Disabled(not dr_on) end
 		local tr_on = on and v.utility.treasure
 		for i = 1, #treas_deps do treas_deps[i]:Disabled(not tr_on) end
-		local gp_on = on and v.utility.gray_autopick
-		for i = 1, #gray_deps do gray_deps[i]:Disabled(not gp_on) end
 		local il_on = on and v.utility.illusion_farm
 		for i = 1, #illu_deps do illu_deps[i]:Disabled(not il_on) end
 	end
@@ -435,6 +429,7 @@ local function build_utility(v, api)
 	deps[#deps + 1] = cfg.switch(g_main, v.utility, "courier_burst", "x6_ut_cour_burst", true, "\u{f48b}", "x6_ut_cour_burst_tip")
 
 	local w_ilf = cfg.switch(g_main, v.utility, "illusion_farm", "x6_ut_illu_farm", false, "\u{f1bb}", "x6_ut_illu_farm_tip", sync)
+	w_ilf:Unsafe(true)
 	deps[#deps + 1] = w_ilf
 	local g_ilf = cfg.gear(w_ilf, "x6_ut_illu_farm_gear")
 	illu_deps[#illu_deps + 1] = cfg.combo(g_ilf, v.utility, "illusion_farm_mode", "x6_farm_mode", { "x6_farm_mode_pack", "x6_farm_mode_split" }, 1, "\u{f074}")
@@ -444,28 +439,15 @@ local function build_utility(v, api)
 	local w_treas = cfg.switch(g_main, v.utility, "treasure", "x6_ut_treasure", true, "\u{f5b8}", "x6_ut_treasure_tip", sync)
 	deps[#deps + 1] = w_treas
 	local g_treas = cfg.gear(w_treas, "x6_ut_treasure_gear")
-	treas_deps[#treas_deps + 1] = cfg.switch(g_treas, v.utility, "treasure_autodig", "x6_ut_treasure_autodig", false, "\u{f6e3}", "x6_ut_treasure_autodig_tip")
-	deps[#deps + 1] = cfg.switch(g_main, v.utility, "snatch", "x6_ut_snatch", true, "\u{f255}", "x6_ut_snatch_tip")
-	deps[#deps + 1] = cfg.switch(g_main, v.utility, "sprout_escape", "x6_ut_sprout", true, "\u{f1bb}", "x6_ut_sprout_tip")
-
-	local w_draft = cfg.switch(g_spec, v.utility, "draft", "x6_ut_draft", false, "\u{f007}", "x6_ut_draft_tip", sync)
-	deps[#deps + 1] = w_draft
-	local g_draft = cfg.gear(w_draft, "x6_ut_draft_gear")
-	draft_deps[#draft_deps + 1] = cfg.multi_select_order(g_draft, v.utility, "draft_heroes", "x6_ut_draft_heroes", util.DRAFT_ITEMS, true, "x6_ut_draft_heroes_tip")
-	draft_deps[#draft_deps + 1] = cfg.slider(g_draft, v.utility, "draft_delay", "x6_ut_draft_delay", 0.1, 3.0, 0.6, "%.1f s", "\u{f2f2}", "x6_ut_draft_delay_tip")
-
-	local gray_keys = {
-		"x6_ut_gray_none", "x6_ut_gray_damage", "x6_ut_gray_health", "x6_ut_gray_mana",
-		"x6_ut_gray_armor", "x6_ut_gray_stats", "x6_ut_gray_spelldamage", "x6_ut_gray_movespeed",
-		"x6_ut_gray_lifesteal", "x6_ut_gray_speed", "x6_ut_gray_income", "x6_ut_gray_magicresist",
-		"x6_ut_gray_aoe_damage", "x6_ut_gray_javelin", "x6_ut_gray_spell_proc", "x6_ut_gray_control_shield",
-	}
-	local w_gprio = cfg.combo(g_spec, v.utility, "gray_prio", "x6_ut_gray_prio", gray_keys, 0, "\u{f005}", "x6_ut_gray_prio_tip")
-	w_gprio:Unsafe(true)
-	gray_deps[#gray_deps + 1] = w_gprio
-	local w_gap = cfg.switch(g_spec, v.utility, "gray_autopick", "x6_ut_gray_autopick", false, "\u{f058}", "x6_ut_gray_autopick_tip", sync)
-	w_gap:Unsafe(true)
-	deps[#deps + 1] = w_gap
+	local w_treas_dig = cfg.switch(g_treas, v.utility, "treasure_autodig", "x6_ut_treasure_autodig", false, "\u{f6e3}", "x6_ut_treasure_autodig_tip")
+	w_treas_dig:Unsafe(true)
+	treas_deps[#treas_deps + 1] = w_treas_dig
+	local w_snatch = cfg.switch(g_main, v.utility, "snatch", "x6_ut_snatch", true, "\u{f255}", "x6_ut_snatch_tip")
+	w_snatch:Unsafe(true)
+	deps[#deps + 1] = w_snatch
+	local w_sprout = cfg.switch(g_main, v.utility, "sprout_escape", "x6_ut_sprout", true, "\u{f1bb}", "x6_ut_sprout_tip")
+	w_sprout:Unsafe(true)
+	deps[#deps + 1] = w_sprout
 
 	api.add_refresh(function()
 		w_en:Disabled(not v.core.enabled)
@@ -593,6 +575,7 @@ local function build_pve_farm(v, api)
 		use("features.afk_farm").set_enabled(on)
 		sync()
 	end)
+	w_afk_en:Unsafe(true)
 	local w_afk_key = cfg.bind(g_afk, farm, "afk_key_bind", "x6_afk_key", Enum.ButtonCode.KEY_NONE, "\u{f11c}", "x6_afk_key_tip", "x6_afk_bind_name", true)
 	cfg.bind_codes(w_afk_key, farm, "afk_key_code")
 	afk_deps[#afk_deps + 1] = w_afk_key

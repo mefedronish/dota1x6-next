@@ -235,6 +235,9 @@ local function build_hero(v, page, spec)
 	end
 
 	local w_en = add_w(cfg.switch(g_main, tbl, "enabled", pfx .. "enable", true, "\u{f011}", nil, sync))
+	if spec.id == "arc_warden" then
+		w_en:Unsafe(true)
+	end
 	loc.label(w_en, "x6_hero_enable")
 	loc.tip(w_en, "x6_hero_enable_tip")
 
@@ -327,6 +330,7 @@ local function build_hero(v, page, spec)
 	elseif spec.id == "arc_warden" then
 		local og = get_opts()
 		local w_uc = add_w(h_switch(og, tbl, pfx, "use_clone", "x6_aw_clone", "\u{f0c0}", nil, sync))
+		w_uc:Unsafe(true)
 		deps[#deps + 1] = w_uc
 		local g_cl = w_uc:Gear(pfx .. "clone_gear", "\u{f013}")
 		loc.label(g_cl, "x6_aw_clone_gear")
@@ -345,6 +349,7 @@ local function build_hero(v, page, spec)
 		clone_deps[#clone_deps + 1] = w_cm
 		clone_deps[#clone_deps + 1] = add_w(h_switch(og, tbl, pfx, "clone_reunion", "x6_aw_clone_reunion", "\u{f074}"))
 		local w_cf = add_w(h_switch(og, tbl, pfx, "clone_farm", "x6_aw_clone_farm", "\u{f1bb}", "x6_aw_clone_farm_tip"))
+		w_cf:Unsafe(true)
 		w_aw_clone_farm = w_cf
 		clone_deps[#clone_deps + 1] = w_cf
 		local g_cf = w_cf:Gear(pfx .. "clone_farm_gear", "\u{f013}")
@@ -383,8 +388,11 @@ local function build_hero(v, page, spec)
 	elseif spec.id == "furion" then
 		local og = get_opts()
 		deps[#deps + 1] = add_w(h_switch(og, tbl, pfx, "use_tp", "x6_np_tp", "\u{f135}", "x6_np_tp_tip"))
-		deps[#deps + 1] = add_w(h_switch(og, tbl, pfx, "micro_treants", "x6_np_treants", "\u{f0c0}"))
+		local w_mt = add_w(h_switch(og, tbl, pfx, "micro_treants", "x6_np_treants", "\u{f0c0}"))
+		w_mt:Unsafe(true)
+		deps[#deps + 1] = w_mt
 		local w_tf = add_w(h_switch(og, tbl, pfx, "treant_farm", "x6_np_treant_farm", "\u{f1bb}", "x6_np_treant_farm_tip"))
+		w_tf:Unsafe(true)
 		deps[#deps + 1] = w_tf
 		local g_tf = w_tf:Gear(pfx .. "treant_farm_gear", "\u{f013}")
 		loc.label(g_tf, "x6_np_treant_farm_gear")
@@ -399,8 +407,11 @@ local function build_hero(v, page, spec)
 	elseif spec.id == "enigma" then
 		local og = get_opts()
 		deps[#deps + 1] = add_w(h_slider(og, tbl, pfx, "q_leg_stacks", "x6_en_q_leg_stacks", 1, 12, "%d", "\u{f0e7}", "x6_en_q_leg_stacks_tip"))
-		deps[#deps + 1] = add_w(h_switch(og, tbl, pfx, "micro_eidolons", "x6_en_micro", "\u{f0c0}"))
+		local w_me = add_w(h_switch(og, tbl, pfx, "micro_eidolons", "x6_en_micro", "\u{f0c0}"))
+		w_me:Unsafe(true)
+		deps[#deps + 1] = w_me
 		local w_ef = add_w(h_switch(og, tbl, pfx, "eidolon_farm", "x6_en_eidolon_farm", "\u{f1bb}", "x6_en_eidolon_farm_tip"))
+		w_ef:Unsafe(true)
 		deps[#deps + 1] = w_ef
 		local g_ef = w_ef:Gear(pfx .. "eidolon_farm_gear", "\u{f013}")
 		loc.label(g_ef, "x6_en_eidolon_farm_gear")

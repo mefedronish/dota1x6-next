@@ -151,15 +151,17 @@ function M.is_untagged(data, player)
 end
 
 function M.use_standard(core, is_cast, urgent, queued)
-	if not core.humanizer or urgent or queued then return false end
-	return core.humanizer_queue == 2 or (core.humanizer_queue == 1 and not is_cast)
+	if queued then return false end
+	local mode = core and core.humanizer_queue or 0
+	if mode == 0 then return true end
+	return not urgent
 end
 
 function M.expired(now, fire_at)
 	return now > fire_at + 0.15
 end
 
-function M.hold(key, unit, now, ability, stop, queued)
+function M.hold(key, unit, now, ability, stop, queued, walk_until, cast_target)
 	local s = state_for(key, unit)
 	local append = queued and s.manual_at and now >= s.manual_at
 	if M.checking then
@@ -167,7 +169,9 @@ function M.hold(key, unit, now, ability, stop, queued)
 		if stop then report.stops = report.stops + 1 end
 		s.check_id = serial
 	end
-	if not append then s.ability, s.next_ability = ability, nil
+	if not append then
+		s.ability, s.next_ability = ability, nil
+		s.walk_until, s.cast_target, s.idle_at = walk_until, cast_target, nil
 	elseif ability then s.next_ability = ability end
 	s.stop_at = stop and now or (append and s.stop_at or nil)
 	s.manual_at, s.queued = now, queued
@@ -179,11 +183,30 @@ local function in_phase(ability, unit)
 		and Ability.GetOwner(ability) == unit and Ability.IsInAbilityPhase(ability)
 end
 
+local function walking_to_cast(s, unit, now, ping)
+	if not s.walk_until or now >= s.walk_until then return false end
+	local ab = s.ability
+	if not ab or not Entity.IsEntity(ab) or not Entity.IsAbility(ab)
+		or Ability.GetOwner(ab) ~= unit or not Ability.IsReady(ab) then return false end
+	local tgt = s.cast_target
+	if tgt ~= nil and (not Entity.IsEntity(tgt) or not Entity.IsAlive(tgt)) then return false end
+	if NPC.IsRunning(unit) then
+		s.idle_at = nil
+		return true
+	end
+	if now < s.manual_at + (ping or 0) + 0.45 then return true end
+	if not s.idle_at then
+		s.idle_at = now
+		return true
+	end
+	return now < s.idle_at + 0.25
+end
+
 function M.dodger_exception(enabled, urgent, id)
 	return enabled == true and urgent and id == "x6_dodger"
 end
 
-function M.blocked(key, unit, now, pause_ms, stop_ms, allow_dodger)
+function M.blocked(key, unit, now, pause_ms, stop_ms, allow_dodger, ping)
 	local s = states[key]
 	if not s or s.unit ~= unit or not s.manual_at then return false end
 	if now >= s.manual_at then
@@ -192,12 +215,20 @@ function M.blocked(key, unit, now, pause_ms, stop_ms, allow_dodger)
 			return true
 		end
 		if s.stop_at and stop_ms and now < s.stop_at + stop_ms * 0.001 then return true end
-		if (s.ability or s.queued) and Entity.IsEntity(unit) and Entity.IsNPC(unit) then
-			if NPC.IsChannellingAbility(unit) then return true end
-			if in_phase(s.ability, unit) or in_phase(s.next_ability, unit) then return true end
+		if s.ability or s.queued then
+			if s.ability and ping and ping > 0 and now < s.manual_at + ping + 0.08 then return true end
+			if Entity.IsEntity(unit) and Entity.IsNPC(unit) then
+				if NPC.IsChannellingAbility(unit) then return true end
+				if in_phase(s.ability, unit) or in_phase(s.next_ability, unit) then return true end
+				if walking_to_cast(s, unit, now, ping) then
+					if allow_dodger then return false end
+					return true
+				end
+			end
 		end
 	end
 	s.manual_at, s.ability, s.next_ability, s.stop_at, s.queued, s.check_id = nil, nil, nil, nil, nil, nil
+	s.walk_until, s.cast_target, s.idle_at = nil, nil, nil
 	return false
 end
 
@@ -247,11 +278,46 @@ function M.outside_selection(unit, selected)
 	return true
 end
 
+local function calc_walk_cast(unit, data, now)
+	local ab = data.ability
+	if not ab or not Entity.IsEntity(ab) or not Entity.IsAbility(ab) then return nil, nil end
+	local O = Enum.UnitOrder
+	local o = data.order
+	if o ~= O.DOTA_UNIT_ORDER_CAST_POSITION and o ~= O.DOTA_UNIT_ORDER_CAST_TARGET
+		and o ~= O.DOTA_UNIT_ORDER_CAST_TARGET_TREE then return nil, nil end
+	local base_rng = Ability.GetCastRange(ab)
+	if not base_rng or base_rng <= 0 then return nil, nil end
+	local range = base_rng + (NPC.GetCastRangeBonus and (NPC.GetCastRangeBonus(unit) or 0) or 0)
+	local tx, ty, cast_target
+	if o == O.DOTA_UNIT_ORDER_CAST_TARGET then
+		local tgt = data.target
+		if tgt == nil or not Entity.IsEntity(tgt) or not Entity.IsAlive(tgt) then return nil, nil end
+		tx, ty = Entity.GetAbsOriginXYZ(tgt)
+		cast_target = tgt
+	elseif o == O.DOTA_UNIT_ORDER_CAST_TARGET_TREE and data.target ~= nil and Entity.IsEntity(data.target) then
+		tx, ty = Entity.GetAbsOriginXYZ(data.target)
+	elseif data.position ~= nil then
+		tx, ty = data.position.x, data.position.y
+	else
+		return nil, nil
+	end
+	local ux, uy = Entity.GetAbsOriginXYZ(unit)
+	local dx, dy = tx - ux, ty - uy
+	local dist = math.sqrt(dx * dx + dy * dy)
+	if dist <= range then return nil, nil end
+	local ms = math.max(100, NPC.GetMoveSpeed and (NPC.GetMoveSpeed(unit) or 300) or 300)
+	local dur = math.min(3.5, (dist - range) / ms + 0.50)
+	return now + dur, cast_target
+end
+
 local function take_control(unit, ctx, data, cancel)
 	if unit == nil or not Entity.IsEntity(unit) or not Entity.IsNPC(unit) then return end
 	local key = Entity.GetIndex(unit)
 	local stop = data.order == Enum.UnitOrder.DOTA_UNIT_ORDER_STOP or data.order == Enum.UnitOrder.DOTA_UNIT_ORDER_HOLD_POSITION
-	M.hold(key, unit, ctx.now, data.ability, stop, data.queue == true)
+	local ability = data.order ~= Enum.UnitOrder.DOTA_UNIT_ORDER_CAST_TOGGLE and data.ability or nil
+	local walk_until, cast_target
+	if ability then walk_until, cast_target = calc_walk_cast(unit, data, ctx.now) end
+	M.hold(key, unit, ctx.now, ability, stop, data.queue == true, walk_until, cast_target)
 	cancel(key, unit)
 end
 

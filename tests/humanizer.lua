@@ -35,16 +35,59 @@ check(h.blocked(1, "hero", 3.1, 250, 750, true), "Dodger respects queued input")
 h.reset()
 
 for _, enabled in ipairs({false, true}) do
-	for mode = 0, 2 do
+	for mode = 0, 1 do
 		local settings = {humanizer = enabled, humanizer_queue = mode}
 		for _, cast in ipairs({false, true}) do
-			local standard = enabled and mode >= (cast and 2 or 1)
-			check(h.use_standard(settings, cast, false, false) == standard, "standard queue selection")
-			check(not h.use_standard(settings, cast, true, false), "urgent action")
+			local expected_normal = true
+			local expected_urgent = mode == 0
+			check(h.use_standard(settings, cast, false, false) == expected_normal, "standard queue selection normal")
+			check(h.use_standard(settings, cast, true, false) == expected_urgent, "standard queue selection urgent")
 			check(not h.use_standard(settings, cast, false, true), "explicit queue")
+			check(not h.use_standard(settings, cast, true, true), "explicit queue urgent")
 		end
 	end
 end
+do
+	local prev_entity = Entity
+	Entity = { IsEntity = function() return false end, IsNPC = function() return false end }
+	h.hold(1, "hero", 0, "ability")
+	check(h.blocked(1, "hero", 0.19, 50, 750, false, 0.12), "ping window keeps manual cast protected")
+	check(not h.blocked(1, "hero", 0.21, 50, 750, false, 0.12), "ping window expires")
+	Entity = prev_entity
+end
+do
+	local prev_entity, prev_ability, prev_npc = Entity, Ability, NPC
+	local ready = true
+	Entity = {
+		IsEntity = function() return true end,
+		IsNPC = function(v) return v == "hero" end,
+		IsAbility = function(v) return v == "ab" end,
+		IsAlive = function() return true end,
+	}
+	Ability = {
+		GetOwner = function() return "hero" end,
+		IsInAbilityPhase = function() return false end,
+		IsReady = function() return ready end,
+	}
+	local running = true
+	NPC = {
+		IsChannellingAbility = function() return false end,
+		IsRunning = function() return running end,
+	}
+	h.hold(1, "hero", 0, "ab", false, false, 1.0, "tgt")
+	check(h.blocked(1, "hero", 0.5, 250, 750, false), "walk-to-cast blocks combo")
+	check(not h.blocked(1, "hero", 0.5, 250, 750, true), "walk-to-cast allows dodger")
+	check(h.blocked(1, "hero", 0.5, 250, 750, false), "dodger check preserves walk-to-cast")
+	ready = false
+	check(not h.blocked(1, "hero", 0.5, 250, 750, false), "walk-to-cast ends when ability not ready")
+	ready, running = true, false
+	h.hold(1, "hero", 0, "ab", false, false, 1.0, "tgt")
+	check(h.blocked(1, "hero", 0.35, 250, 750, false), "walk-to-cast turn grace keeps combo blocked")
+	check(h.blocked(1, "hero", 0.50, 250, 750, false), "walk-to-cast idle debounce starts")
+	check(not h.blocked(1, "hero", 0.76, 250, 750, false), "walk-to-cast expires after idle debounce")
+	Entity, Ability, NPC = prev_entity, prev_ability, prev_npc
+end
+h.reset()
 check(not h.expired(1.149, 1), "staged action in time")
 check(not h.expired(1.150, 1), "staged action on deadline")
 check(h.expired(1.151, 1), "staged action expired")
