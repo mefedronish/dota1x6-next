@@ -19,6 +19,101 @@ local ST = {
 	target = nil,
 }
 
+local function calc_sonic_wave_pos(me, target, ab_r, ux, uy, tx, ty, tz, ping, bonus)
+	local cp = Ability.GetCastPoint(ab_r, true) or 0.452
+	local turn = NPC.GetTimeToFace(me, target) or 0
+	local wave_speed = combat.special(ab_r, "speed", 900)
+	local r_dist = combat.special(ab_r, "distance", 900)
+
+	local vx, vy = 0, 0
+	if NPC.IsRunning(target) and not combat.is_disabled(target) then
+		local spd = NPC.GetMoveSpeed(target) or 0
+		if spd > 0 then
+			local fx, fy = nil, nil
+			local rot = Entity.GetRotation(target)
+			if rot ~= nil then
+				local fwd = rot:GetForward()
+				if fwd ~= nil then
+					local flen = math.sqrt(fwd.x * fwd.x + fwd.y * fwd.y)
+					if flen > 0.001 then
+						fx, fy = fwd.x / flen, fwd.y / flen
+					end
+				end
+			end
+			if fx == nil then
+				local _, yaw = Entity.GetRotationPYR(target)
+				local rad = math.rad(yaw or 0)
+				fx, fy = math.cos(rad), math.sin(rad)
+			end
+			vx, vy = fx * spd, fy * spd
+		end
+	end
+
+	local t_cast = cp + turn + (ping or 0)
+	local rx = (tx - ux) + vx * t_cast
+	local ry = (ty - uy) + vy * t_cast
+	local a = vx * vx + vy * vy - wave_speed * wave_speed
+	local b = 2 * (rx * vx + ry * vy)
+	local c = rx * rx + ry * ry
+	local max_flight = r_dist / math.max(300, wave_speed)
+	local t_flight = 0
+	if math.abs(a) < 1e-3 then
+		if math.abs(b) > 1e-3 then
+			local t = -c / b
+			if t > 0 then t_flight = t end
+		end
+	else
+		local disc = b * b - 4 * a * c
+		if disc >= 0 then
+			local sq = math.sqrt(disc)
+			local t1 = (-b - sq) / (2 * a)
+			local t2 = (-b + sq) / (2 * a)
+			if t1 >= 0 and t2 >= 0 then
+				t_flight = math.min(t1, t2)
+			elseif t1 >= 0 then
+				t_flight = t1
+			elseif t2 >= 0 then
+				t_flight = t2
+			end
+		end
+	end
+	if t_flight > max_flight then t_flight = max_flight end
+
+	local t_total = math.min(0.65, t_cast + t_flight)
+	local px = tx + vx * t_total
+	local py = ty + vy * t_total
+
+	local cdx, cdy = tx - ux, ty - uy
+	local cd = math.sqrt(cdx * cdx + cdy * cdy)
+	if cd < 1 then return nil, cp, turn end
+
+	local pdx, pdy = px - ux, py - uy
+	local pd = math.sqrt(pdx * pdx + pdy * pdy)
+	local dot = cdx * pdx + cdy * pdy
+
+	local adx, ady
+	if pd < 40 or dot <= 0 then
+		adx, ady = cdx / cd, cdy / cd
+	else
+		local cos_ang = dot / (cd * pd)
+		local max_ang = (cd < 260) and math.rad(20) or math.rad(35)
+		if cos_ang < math.cos(max_ang) then
+			local cross = cdx * pdy - cdy * pdx
+			local ang = cross >= 0 and max_ang or -max_ang
+			local ca, sa = math.cos(ang), math.sin(ang)
+			local cnx, cny = cdx / cd, cdy / cd
+			adx = cnx * ca - cny * sa
+			ady = cnx * sa + cny * ca
+		else
+			adx, ady = pdx / pd, pdy / pd
+		end
+	end
+
+	local cast_rng = combat.cast_range(ab_r, 700) + bonus
+	local cast_d = math.min(math.max(150, cast_rng - 20), math.max(350, math.min(math.max(cd, pd), 600)))
+	return Vector(ux + adx * cast_d, uy + ady * cast_d, tz), cp, turn
+end
+
 function M.on_update(ctx)
 	if not ctx.in_game or not ctx.me_alive or ctx.me == nil then
 		ST.target = nil
@@ -57,14 +152,15 @@ function M.on_update(ctx)
 	local ab_r = NPC.GetAbility(me, K.R)
 	local ab_scp = NPC.GetAbility(me, K.SCEPTER)
 
+	local pact_rng = math.max(1200, hcfg.range or 1400)
 	if can_spell and combat.is_ability_enabled(hcfg, K.PACT)
 		and not NPC.HasModifier(me, "modifier_queenofpain_blood_pact")
 		and not combat.is_guarded(me, ab_pact, ctx.now)
-		and combat.ability_ready(me, ab_pact, mana) and hp_pct >= 35 and dist <= 950 then
-		if orders.cast_no_target(me, ab_pact, orders.PRIO.COMBO, 0.04, 0.04, false, "x6_qop_pact") then
+		and combat.ability_ready(me, ab_pact, mana) and hp_pct >= 20 and dist <= pact_rng then
+		if orders.cast_no_target(me, ab_pact, orders.PRIO.COMBO, 0.02, 0.03, false, "x6_qop_pact") then
 			combat.guard_cast(me, ab_pact, ctx.now, 0.35)
-			return
 		end
+		return
 	end
 
 	local w_ready = can_spell and combat.is_ability_enabled(hcfg, K.W) and not NPC.HasState(me, K.MOD_ROOTED) and combat.ability_ready(me, ab_w, mana) and not combat.is_guarded(me, ab_w, ctx.now)
@@ -140,12 +236,8 @@ function M.on_update(ctx)
 			and combat.ability_ready(me, ab_r, mana) and not combat.is_guarded(me, ab_r, ctx.now) then
 			local r_dist = combat.special(ab_r, "distance", 900) + bonus
 			if dist <= r_dist - 30 then
-				local cp = Ability.GetCastPoint(ab_r, true) or 0.452
-				local turn = NPC.GetTimeToFace(me, target) or 0
-				local delay = math.min(0.95, cp + turn + (ctx.ping or 0) + dist / 900)
-				local pred = combat.predict_pos(target, delay)
-				local r_pos = combat.clamp_pos(ux, uy, uz, pred.x, pred.y, pred.z, combat.cast_range(ab_r, 700) + bonus)
-				if orders.cast_position(me, ab_r, r_pos, orders.PRIO.COMBO, cp + turn + (ctx.ping or 0) + 0.05, 0.08, false, "x6_qop_r") then
+				local r_pos, cp, turn = calc_sonic_wave_pos(me, target, ab_r, ux, uy, tx, ty, tz, ctx.ping, bonus)
+				if r_pos ~= nil and orders.cast_position(me, ab_r, r_pos, orders.PRIO.COMBO, cp + turn + (ctx.ping or 0) + 0.05, 0.08, false, "x6_qop_r") then
 					combat.guard_cast(me, ab_r, ctx.now, 0.35)
 					return
 				end

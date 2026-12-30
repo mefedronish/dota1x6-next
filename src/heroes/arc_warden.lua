@@ -208,6 +208,8 @@ local function run_unit(unit, is_clone, target, ctx, hcfg, main_hero)
 		return
 	end
 
+	if combat.is_winding_up(unit, now) then return end
+
 	local app_range = 0
 	if can_spell then
 		local bkb_on = combat.is_bkb(target)
@@ -357,10 +359,160 @@ local function run_unit(unit, is_clone, target, ctx, hcfg, main_hero)
 		end
 	end
 
+	local use_orb = is_clone and (hcfg.clone_orbwalk == true) or (not is_clone and (hcfg.orbwalk == true))
 	orb_opts.is_clone = is_clone
-	orb_opts.orbwalk = (is_clone and hcfg.clone_orbwalk) or (not is_clone and hcfg.orbwalk)
-	orb_opts.approach_range = app_range
+	orb_opts.orbwalk = use_orb
+	orb_opts.approach_range = use_orb and app_range or 0
 	combat.orbwalk(unit, target, ctx, hcfg, orb_opts)
+end
+
+local function pick_cursor_banish(unit, target, ctx, hcfg, range, t_mode, lock_key)
+	local locked = lock_key and combat.get_locked_target(lock_key) or nil
+	if locked ~= nil and Entity.IsAlive(locked) and not Entity.IsDormant(locked) then
+		local rem = combat.banish_remaining(locked, ctx.now)
+		if rem > 0.05 and combat.unit_dist(unit, locked) <= (range or 1400) + 150 then
+			combat.predict_banish_pos(locked, 0, ctx.now)
+			return locked, rem
+		end
+	end
+	if target ~= nil then return nil, 0 end
+	return combat.find_banished_enemy(unit, ctx, range, hcfg)
+end
+
+local function run_unit_banished(unit, is_clone, b_tgt, b_rem, ctx, hcfg, main_hero)
+	if unit == nil or b_tgt == nil or b_rem <= 0.05 or combat.is_unit_busy(unit) then return end
+	if is_clone and ctx.now < ST.reunion_until then return end
+
+	local now = ctx.now
+	local is_ww = combat.is_wind_waker(b_tgt)
+	combat.predict_banish_pos(b_tgt, 0, now)
+	local ux, uy, uz = Entity.GetAbsOriginXYZ(unit)
+	local bx, by, bz = Entity.GetAbsOriginXYZ(b_tgt)
+	local dist = combat.dist2d(ux, uy, bx, by)
+	local mana = NPC.GetMana(unit) or 0
+	local bonus = NPC.GetCastRangeBonus(unit) or 0
+	local hull = (NPC.GetHullRadius(unit) or 24) + (NPC.GetHullRadius(b_tgt) or 24)
+	local can_spell = combat.can_cast_spells(unit)
+	local bkb_on = combat.is_bkb(b_tgt)
+	local atk_r = (NPC.GetAttackRange(unit) or 625) + (NPC.GetAttackRangeBonus(unit) or 0)
+
+	if can_spell then
+		if not is_clone then
+			if combat.is_ability_enabled(hcfg, K.R) and ST.clone == nil then
+				local ab_r = NPC.GetAbility(unit, K.R)
+				if combat.ability_ready(unit, ab_r, mana) and not combat.is_guarded(unit, ab_r, now) and dist <= (hcfg.range or 1400) then
+					local r_rng = combat.cast_range(ab_r, 700) + bonus
+					local land = combat.predict_banish_pos(b_tgt, math.min(b_rem, 0.6), now)
+					local smode = hcfg.clone_spawn_mode or 1
+					local r_pos
+					if smode == 0 then
+						local dx, dy = land.x - ux, land.y - uy
+						local d = math.max(1, math.sqrt(dx * dx + dy * dy))
+						r_pos = Vector(ux + dx / d * 120, uy + dy / d * 120, uz)
+					elseif smode == 2 then
+						local cur = Input.GetWorldCursorPos()
+						if cur ~= nil then
+							r_pos = combat.clamp_pos(ux, uy, uz, cur.x, cur.y, cur.z, r_rng)
+						else
+							r_pos = combat.offset_pos(ux, uy, uz, land.x, land.y, land.z, 280, r_rng)
+						end
+					else
+						r_pos = combat.offset_pos(ux, uy, uz, land.x, land.y, land.z, 280, r_rng)
+					end
+					local cp = Ability.GetCastPoint(ab_r, true) or 0.15
+					if orders.cast_position(unit, ab_r, r_pos, orders.PRIO.COMBO, cp + (ctx.ping or 0) + 0.04, 0.08, false, "x6_aw_r") then
+						combat.guard_cast(unit, ab_r, now, 0.30)
+						return
+					end
+				end
+			end
+
+			if combat.is_ability_enabled(hcfg, K.R_LEG) and ST.clone ~= nil and b_rem <= 1.2 and combat.unit_dist(unit, ST.clone) <= 1800 then
+				local ab_rl = NPC.GetAbility(unit, K.R_LEG)
+				if combat.ability_ready(unit, ab_rl, mana) and not combat.is_guarded(unit, ab_rl, now) then
+					if orders.cast_no_target(unit, ab_rl, orders.PRIO.COMBO, 0.06, 0.08, false, "x6_aw_rl") then
+						combat.guard_cast(unit, ab_rl, now, 0.30)
+						return
+					end
+				end
+			end
+		end
+
+		if combat.is_ability_enabled(hcfg, K.E, is_clone) and not bkb_on then
+			local ab_e = NPC.GetAbility(unit, K.E)
+			if combat.ability_ready(unit, ab_e, mana) and not combat.is_guarded(unit, ab_e, now) then
+				local e_rng = combat.cast_range(ab_e, 2000) + bonus
+				if dist <= e_rng then
+					local act_delay = combat.special(ab_e, "base_activation_delay", 1.5)
+					local cp = Ability.GetCastPoint(ab_e, true) or 0.3
+					local total_d = cp + act_delay + (ctx.ping or 0)
+					if (is_ww and b_rem <= total_d + 0.15) or (not is_ww and b_rem <= total_d + 0.85) then
+						local e_tgt_pos = is_ww and combat.predict_banish_pos(b_tgt, math.min(b_rem, 0.85), now) or Vector(bx, by, bz)
+						local e_pos = combat.clamp_pos(ux, uy, uz, e_tgt_pos.x, e_tgt_pos.y, e_tgt_pos.z, e_rng)
+						if orders.cast_position(unit, ab_e, e_pos, orders.PRIO.COMBO, cp + (ctx.ping or 0) + 0.04, 0.06, false, "x6_aw_eb") then
+							combat.guard_cast(unit, ab_e, now, math.max(0.35, math.min(b_rem, 1.5)))
+							return
+						end
+					end
+				end
+			end
+		end
+
+		local w_mod = NPC.GetModifier(unit, K.MOD_FIELD)
+		local has_w7 = combat.has_talent(unit, K.MOD_TAL_W7)
+		if combat.is_ability_enabled(hcfg, K.W, is_clone) and (has_w7 or w_mod == nil) and b_rem <= 1.0
+			and dist <= atk_r + hull + 150 and not NPC.HasState(unit, K.MOD_DISARMED) then
+			local ab_w = NPC.GetAbility(unit, K.W)
+			if combat.ability_ready(unit, ab_w, mana) and not combat.is_guarded(unit, ab_w, now) then
+				local beh = Ability.GetBehavior(ab_w, false) or 0
+				local cp = Ability.GetCastPoint(ab_w, true) or 0.3
+				if (beh & K.AB_NO_TARGET) ~= 0 then
+					if orders.cast_no_target(unit, ab_w, orders.PRIO.COMBO, cp + (ctx.ping or 0) + 0.04, 0.06, false, "x6_aw_wb") then
+						combat.guard_cast(unit, ab_w, now, 0.35)
+						return
+					end
+				else
+					if orders.cast_position(unit, ab_w, Vector(ux, uy, uz), orders.PRIO.COMBO, cp + (ctx.ping or 0) + 0.04, 0.06, false, "x6_aw_wb") then
+						combat.guard_cast(unit, ab_w, now, 0.35)
+						return
+					end
+				end
+			end
+		end
+
+		if combat.is_ability_enabled(hcfg, K.Q, is_clone) then
+			local ab_q = NPC.GetAbility(unit, K.Q)
+			if combat.ability_ready(unit, ab_q, mana) and not combat.is_guarded(unit, ab_q, now) then
+				local q_beh = Ability.GetBehavior(ab_q, false) or 0
+				if (q_beh & K.AB_POINT) ~= 0 or combat.has_talent(main_hero, "modifier_arc_warden_flux_7") or combat.has_talent(unit, "modifier_arc_warden_flux_7") then
+					local q_rng = combat.cast_range(ab_q, 600) + bonus + hull
+					local cp = Ability.GetCastPoint(ab_q, true) or 0.3
+					local q_mode = hcfg.flux_leg_mode or 0
+					local want_self = (q_mode == 2) or (q_mode == 0 and dist <= 450)
+					if want_self and not NPC.HasModifier(unit, K.MOD_FLUX_LEG) and b_rem <= 1.2 and dist <= 750 then
+						if orders.cast_target(unit, ab_q, unit, orders.PRIO.COMBO, cp + (ctx.ping or 0) + 0.04, 0.06, false, "x6_aw_qb") then
+							combat.guard_cast(unit, ab_q, now, 0.30)
+							return
+						end
+					elseif not bkb_on and b_rem <= cp + (ctx.ping or 0) + 0.08 and dist <= q_rng + 200 then
+						local pred = combat.predict_banish_pos(b_tgt, b_rem, now)
+						local q_pos = combat.clamp_pos(ux, uy, uz, pred.x, pred.y, pred.z, q_rng)
+						if orders.cast_position(unit, ab_q, q_pos, orders.PRIO.COMBO, cp + (ctx.ping or 0) + 0.04, 0.06, false, "x6_aw_qb") then
+							combat.guard_cast(unit, ab_q, now, 0.30)
+							return
+						end
+					end
+				end
+			end
+		end
+	end
+
+	local fpos = combat.predict_banish_pos(b_tgt, math.min(b_rem, 0.5), now)
+	local fdist = combat.dist2d(ux, uy, fpos.x, fpos.y)
+	if fdist > atk_r + hull + 40 then
+		local stand_pos = combat.offset_pos(ux, uy, uz, fpos.x, fpos.y, fpos.z, math.max(280, atk_r - 60), 0)
+		orders.move(unit, stand_pos, orders.PRIO.COMBO, 0.06, 0.14, false, "x6_aw_bchase")
+	end
 end
 
 function M.on_update(ctx)
@@ -395,6 +547,21 @@ function M.on_update(ctx)
 
 	if main_down then
 		local target = combat.acquire_target(me, ctx, hcfg, "aw")
+		local b_tgt, b_rem = pick_cursor_banish(me, target, ctx, hcfg, hcfg.range or 1400, hcfg.target_mode or 0, "aw")
+		if b_tgt ~= nil then
+			ST.target = b_tgt
+			run_unit_banished(me, false, b_tgt, b_rem, ctx, hcfg, me)
+			if hcfg.use_clone and clone ~= nil then
+				ST.clone_target = b_tgt
+				if not try_reunion(clone, me, b_tgt, ctx, hcfg) then
+					run_unit_banished(clone, true, b_tgt, b_rem, ctx, hcfg, me)
+				end
+			else
+				ST.clone_target = nil
+				combat.release_target("aw_clone")
+			end
+			return
+		end
 		ST.target = target
 		if target ~= nil then
 			run_unit(me, false, target, ctx, hcfg, me)
@@ -412,6 +579,12 @@ function M.on_update(ctx)
 		end
 		if hcfg.use_clone and clone ~= nil then
 			local c_tgt = acquire_clone_target(clone, ctx, hcfg)
+			local cb_tgt, cb_rem = pick_cursor_banish(clone, c_tgt, ctx, hcfg, hcfg.clone_range or 1400, hcfg.clone_target_mode or 0, "aw_clone")
+			if cb_tgt ~= nil then
+				ST.clone_target = cb_tgt
+				run_unit_banished(clone, true, cb_tgt, cb_rem, ctx, hcfg, me)
+				return
+			end
 			ST.clone_target = c_tgt
 			if c_tgt ~= nil then
 				run_unit(clone, true, c_tgt, ctx, hcfg, me)
@@ -432,6 +605,12 @@ function M.on_update(ctx)
 	if clone_only_down then
 		if clone ~= nil then
 			local c_tgt = acquire_clone_target(clone, ctx, hcfg)
+			local cb_tgt, cb_rem = pick_cursor_banish(clone, c_tgt, ctx, hcfg, hcfg.clone_range or 1400, hcfg.clone_target_mode or 0, "aw_clone")
+			if cb_tgt ~= nil then
+				ST.clone_target = cb_tgt
+				if not try_reunion(clone, me, cb_tgt, ctx, hcfg) then run_unit_banished(clone, true, cb_tgt, cb_rem, ctx, hcfg, me) end
+				return
+			end
 			if c_tgt == nil and hcfg.clone_reunion then
 				local main_target = combat.acquire_target(me, ctx, hcfg, "aw")
 				if main_target ~= nil and try_reunion(clone, me, main_target, ctx, hcfg) then return end
@@ -464,6 +643,13 @@ function M.on_update(ctx)
 
 	if use_clone and hcfg.clone_cast_mode == 0 and clone ~= nil then
 		local c_tgt = acquire_clone_target(clone, ctx, hcfg)
+		local cb_tgt, cb_rem = pick_cursor_banish(clone, c_tgt, ctx, hcfg, hcfg.clone_range or 1400, hcfg.clone_target_mode or 0)
+		if cb_tgt ~= nil then
+			ST.clone_target = cb_tgt
+			aw_farm.on_combo_active(hcfg)
+			run_unit_banished(clone, true, cb_tgt, cb_rem, ctx, hcfg, me)
+			return
+		end
 		ST.clone_target = c_tgt
 		if c_tgt ~= nil then
 			aw_farm.on_combo_active(hcfg)
@@ -500,13 +686,14 @@ function M.on_draw(ctx)
 	local hcfg = cfg.v.heroes.arc_warden
 	if not hcfg.enabled then return end
 	local draw_main = hcfg.draw_target and ST.target ~= nil
+	local draw_clone = hcfg.use_clone and hcfg.clone_draw_target and ST.clone_target ~= nil and ST.clone ~= nil
+		and Entity.IsEntity(ST.clone) and Entity.IsAlive(ST.clone)
+	local shared = draw_main and draw_clone and ST.target == ST.clone_target
 	if draw_main then
-		combat.draw_target(ctx.me, ST.target, hcfg, "Arc", true, 0)
+		combat.draw_target(ctx.me, ST.target, hcfg, "Arc", true, shared and ST.clone or nil)
 	end
-	if hcfg.use_clone and hcfg.clone_draw_target and ST.clone_target ~= nil and ST.clone ~= nil
-		and Entity.IsEntity(ST.clone) and Entity.IsAlive(ST.clone) and Entity.IsEntity(ST.clone_target) then
-		local y_off = (draw_main and ST.target == ST.clone_target) and 22 or 0
-		combat.draw_target(ST.clone, ST.clone_target, hcfg, "Clone", true, y_off)
+	if draw_clone and not shared then
+		combat.draw_target(ST.clone, ST.clone_target, hcfg, "Clone", true)
 	end
 end
 

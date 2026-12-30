@@ -203,6 +203,7 @@ function script.OnScriptsLoaded()
 end
 
 function script.OnPreReload()
+	if active_instance then use("core.humanizer").stop_check("reload") end
 	if active_instance then umbrella.on_game_end() end
 	if active_instance and type(_G) == "table" and _G["__X6_NEXT_ACTIVE"] == INSTANCE_ID then
 		_G["__X6_NEXT_ACTIVE"] = nil
@@ -282,7 +283,9 @@ end
 
 function script.OnPrepareUnitOrders(data)
 	if not is_active_instance() or not cfg.v.core.enabled then return true end
-	return router.dispatch_blockable("on_order", data)
+	if not router.dispatch_blockable("on_order", data) then return false end
+	orders.on_manual_order(data)
+	return true
 end
 
 function script.OnModifierCreate(entity, modifier)
@@ -373,7 +376,7 @@ function script.OnGameEnd()
 	router.reset()
 	combat_core.reset()
 	farm_core.reset()
-	orders.reset()
+	orders.reset("game_end")
 	net.reset()
 	ctx.reset()
 end

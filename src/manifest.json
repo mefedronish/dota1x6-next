@@ -1,6 +1,6 @@
 {
   "version": "0.5",
-  "build": 25,
+  "build": 38,
   "output": "dist/dota1x6_next.lua",
   "deploy_target": "scripts/dota1x6_next.lua",
   "entry": "main",
@@ -58,6 +58,10 @@
       "path": "src/core/ctx.lua"
     },
     {
+      "id": "core.humanizer",
+      "path": "src/core/humanizer.lua"
+    },
+    {
       "id": "core.orders",
       "path": "src/core/orders.lua"
     },
@@ -72,6 +76,10 @@
     {
       "id": "core.recorder",
       "path": "src/core/recorder.lua"
+    },
+    {
+      "id": "ui.target_indicator",
+      "path": "src/ui/target_indicator.lua"
     },
     {
       "id": "heroes.combat_core",

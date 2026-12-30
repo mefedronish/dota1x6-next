@@ -3,6 +3,7 @@ local log = use("core.log")
 local net = use("core.net")
 local cfg = use("core.cfg")
 local ctx_mod = use("core.ctx")
+local target_indicator = use("ui.target_indicator")
 
 local M = {}
 
@@ -134,6 +135,21 @@ K.BANISH_MODS = {
 	"modifier_obsidian_destroyer_astral_imprisonment_prison",
 	"modifier_shadow_demon_disruption",
 	"modifier_brewmaster_storm_cyclone",
+}
+
+K.WIND_WAKER_MODS = {
+	"modifier_wind_waker",
+	"modifier_" .. K.ITEM_PREFIX .. "wind_waker_custom_active",
+}
+
+K.INVULN_STATES = {
+	[K.MOD_ST.MODIFIER_STATE_INVULNERABLE] = true,
+	[K.MOD_ST.MODIFIER_STATE_OUT_OF_GAME] = true,
+}
+
+K.CLONE_MODS = {
+	"modifier_arc_warden_tempest_double",
+	"modifier_arc_warden_tempest_double_custom",
 }
 
 K.REFLECT_MODS = {
@@ -295,17 +311,11 @@ K.SKIP_SUMMON_PATTERNS = {
 	"ignis_fatuus",
 }
 
-local C = {
-	LINE = Color(255, 110, 90, 175),
-	BG = Color(14, 17, 22, 220),
-	BORDER = Color(255, 115, 95, 220),
-	TEXT = Color(255, 210, 195, 255),
-}
-
 local ST = {
 	targets = {},
 	item_cache = {},
 	orb_state = {},
+	banish_track = {},
 	linken_popped = {},
 	linken_cd = {},
 	cast_guard = {},
@@ -318,8 +328,6 @@ local ST = {
 	next_illu_t = 0,
 	combo_active_until = 0,
 	next_diag_t = 0,
-	font = nil,
-	txt_sz = {},
 }
 
 M.ITEMS = K.ITEMS
@@ -567,6 +575,13 @@ function M.is_banished(target)
 	return false
 end
 
+function M.is_wind_waker(target)
+	for i = 1, #K.WIND_WAKER_MODS do
+		if NPC.HasModifier(target, K.WIND_WAKER_MODS[i]) then return true end
+	end
+	return false
+end
+
 function M.banish_remaining(target, now)
 	local best = 0
 	for i = 1, #K.BANISH_MODS do
@@ -576,28 +591,94 @@ function M.banish_remaining(target, now)
 			if rem > best then best = rem end
 		end
 	end
+	if best <= 0 and (NPC.HasState(target, K.MOD_ST.MODIFIER_STATE_INVULNERABLE) or NPC.HasState(target, K.MOD_ST.MODIFIER_STATE_OUT_OF_GAME)) then
+		local st = NPC.GetStatesDuration(target, K.INVULN_STATES, true)
+		if st ~= nil then
+			local rem = math.max(st[K.MOD_ST.MODIFIER_STATE_INVULNERABLE] or 0, st[K.MOD_ST.MODIFIER_STATE_OUT_OF_GAME] or 0)
+			if rem > 0.05 and rem < 10.0 then
+				best = rem
+			end
+		end
+	end
 	return best
 end
 
-function M.find_banished_enemy(unit, ctx, max_range)
+function M.predict_banish_pos(target, lead, now)
+	local x, y, z = Entity.GetAbsOriginXYZ(target)
+	local idx = Entity.GetIndex(target)
+	local t = now or ctx_mod.now
+	local tr = ST.banish_track[idx]
+	local vx, vy = 0, 0
+	if tr == nil then
+		ST.banish_track[idx] = { x = x, y = y, t = t, vx = 0, vy = 0 }
+	else
+		local dt = t - tr.t
+		if dt >= 0.03 and dt <= 0.45 then
+			local nvx = (x - tr.x) / dt
+			local nvy = (y - tr.y) / dt
+			local nspd = math.sqrt(nvx * nvx + nvy * nvy)
+			if nspd <= 750 then
+				vx = tr.vx * 0.4 + nvx * 0.6
+				vy = tr.vy * 0.4 + nvy * 0.6
+			else
+				vx, vy = 0, 0
+			end
+			tr.x, tr.y, tr.t, tr.vx, tr.vy = x, y, t, vx, vy
+		elseif dt > 0.45 then
+			tr.x, tr.y, tr.t, tr.vx, tr.vy = x, y, t, 0, 0
+		else
+			vx, vy = tr.vx, tr.vy
+		end
+	end
+	local spd = math.sqrt(vx * vx + vy * vy)
+	local ww = M.is_wind_waker(target)
+	if lead and lead > 0 and spd > 25 and (ww or spd > 40) then
+		local max_spd = ww and 360 or 450
+		local scale = spd > max_spd and (max_spd / spd) or 1
+		return Vector(x + vx * scale * lead, y + vy * scale * lead, z)
+	end
+	return Vector(x, y, z)
+end
+
+function M.find_banished_enemy(unit, ctx, max_range, hcfg)
 	local enemies = ctx.enemies
 	if #enemies == 0 then return nil, 0 end
 	local ux, uy = Entity.GetAbsOriginXYZ(unit)
-	local best, best_rem, best_d = nil, 0, max_range or 1000
+	local mode = (hcfg ~= nil) and (hcfg.target_mode or 0) or 0
+	local cx, cy = ux, uy
+	if mode == 0 then
+		local cur = Input.GetWorldCursorPos()
+		if cur then cx, cy = cur.x, cur.y end
+	end
+	local limit = max_range or 1000
+	local best, best_rem, best_score = nil, 0, math.huge
 	for i = 1, #enemies do
 		local e = enemies[i]
 		if e ~= nil and Entity.IsAlive(e) and not Entity.IsDormant(e) and not ctx_mod.is_illusion(e) then
 			local rem = M.banish_remaining(e, ctx.now)
 			if rem > 0.05 then
 				local ex, ey = Entity.GetAbsOriginXYZ(e)
-				local d = M.dist2d(ux, uy, ex, ey)
-				if d <= best_d then
-					best = e
-					best_rem = rem
-					best_d = d
+				local du = M.dist2d(ux, uy, ex, ey)
+				if du <= limit then
+					local score
+					if mode == 0 then
+						score = M.dist2d(cx, cy, ex, ey)
+					elseif mode == 2 then
+						score = Entity.GetHealth(e) or 999999
+					else
+						score = du
+					end
+					if score < best_score then
+						best = e
+						best_rem = rem
+						best_score = score
+					end
 				end
 			end
 		end
+	end
+	if best ~= nil then
+		M.predict_banish_pos(best, 0, ctx.now)
 	end
 	return best, best_rem
 end
@@ -889,6 +970,7 @@ function M.acquire_target(unit, ctx, hcfg, lock_key, opts)
 	local ux, uy = Entity.GetAbsOriginXYZ(unit)
 	local range = (opts and opts.range) or (hcfg and hcfg.range) or 1400
 	local max_r = range + 150
+	local mode = (opts and opts.target_mode ~= nil) and opts.target_mode or (hcfg and hcfg.target_mode or 0)
 
 	if st.target ~= nil then
 		if M.is_valid_target(st.target) then
@@ -898,6 +980,12 @@ function M.acquire_target(unit, ctx, hcfg, lock_key, opts)
 				return st.target
 			end
 		elseif Entity.IsAlive(st.target) then
+			local tx, ty = Entity.GetAbsOriginXYZ(st.target)
+			local du = M.dist2d(ux, uy, tx, ty)
+			if M.banish_remaining(st.target, now) > 0.05 and du <= max_r then
+				st.lost_at = 0
+				return nil
+			end
 			if st.lost_at == 0 then st.lost_at = now end
 			if now - st.lost_at < 0.35 then return nil end
 		end
@@ -911,7 +999,6 @@ function M.acquire_target(unit, ctx, hcfg, lock_key, opts)
 		return nil
 	end
 
-	local mode = (opts and opts.target_mode ~= nil) and opts.target_mode or (hcfg and hcfg.target_mode or 0)
 	local cx, cy = ux, uy
 	if mode == 0 then
 		local cur = Input.GetWorldCursorPos()
@@ -1566,9 +1653,23 @@ function M.on_projectile(data)
 	if data == nil or data.isAttack ~= true or data.source == nil then return end
 	local ost = ST.orb_state[Entity.GetIndex(data.source)]
 	if ost ~= nil then
-		ost.proj_t = GameRules.GetGameTime()
+		local t = GameRules.GetGameTime()
+		ost.proj_t = t
 		ost.windup_end_t = 0
+		local spa = NPC.GetSecondsPerAttack(data.source, false) or NPC.GetAttackTime(data.source) or 1.0
+		ost.next_atk_t = t + math.max(0.08, spa - (ost.windup or 0.2) - 0.04)
 	end
+end
+
+function M.is_winding_up(unit, now)
+	if unit == nil then return false end
+	local ost = ST.orb_state[Entity.GetIndex(unit)]
+	if ost == nil or ost.atk_cmd_t <= 0 or ost.proj_t >= ost.atk_cmd_t then return false end
+	local t = now or ctx_mod.now
+	if NPC.IsRanged(unit) then
+		return t < ost.windup_end_t + 0.35 and (NPC.IsAttacking(unit) or t < ost.atk_cmd_t + 0.25)
+	end
+	return t < ost.windup_end_t
 end
 
 function M.orbwalk(unit, target, ctx, hcfg, opts)
@@ -1585,7 +1686,7 @@ function M.orbwalk(unit, target, ctx, hcfg, opts)
 	local idx = Entity.GetIndex(unit)
 	local ost = ST.orb_state[idx]
 	if ost == nil then
-		ost = { atk_cmd_t = 0, windup_end_t = 0, next_atk_t = 0, proj_t = 0, atk_target = nil, moved = false }
+		ost = { atk_cmd_t = 0, windup_end_t = 0, next_atk_t = 0, proj_t = 0, windup = 0.25, atk_target = nil, moved = false }
 		ST.orb_state[idx] = ost
 	end
 
@@ -1612,7 +1713,29 @@ function M.orbwalk(unit, target, ctx, hcfg, opts)
 		return false
 	end
 
+	local ranged = NPC.IsRanged(unit)
+	local do_orb
+	if opts and opts.orbwalk ~= nil then
+		do_orb = opts.orbwalk == true
+	else
+		do_orb = (hcfg.orbwalk == true) and not (opts and opts.is_clone)
+	end
+
 	if not in_range then
+		if not do_orb then
+			if ost.atk_target ~= target or ost.moved or (not NPC.IsAttacking(unit) and not NPC.IsRunning(unit) and (now - ost.atk_cmd_t) >= 0.35) then
+				if orders.attack(ctx.me_player, unit, target, K.PRIO_COMBO, 0.06, 0.12, false, "x6_orb_atk") then
+					ost.atk_target = target
+					ost.moved = false
+					ost.atk_cmd_t = now
+				end
+			end
+			return true
+		end
+		if ost.atk_cmd_t > 0 and ost.proj_t < ost.atk_cmd_t and dist <= eff_range + 180
+			and (ranged and now < ost.windup_end_t + 0.35 or now < ost.windup_end_t) then
+			return true
+		end
 		ost.moved = true
 		ost.atk_target = nil
 		return orders.move(unit, Vector(tx, ty, tz), K.PRIO_COMBO, 0.06, 0.10, false, "x6_orb_chase")
@@ -1620,8 +1743,7 @@ function M.orbwalk(unit, target, ctx, hcfg, opts)
 
 	local cur = nil
 	local wants_kite = false
-	local do_orb = (opts and opts.orbwalk ~= nil) and opts.orbwalk or (hcfg.orbwalk and not (opts and opts.is_clone))
-	if need_approach then
+	if do_orb and need_approach then
 		cur = Vector(tx, ty, tz)
 		wants_kite = true
 	elseif do_orb then
@@ -1642,19 +1764,26 @@ function M.orbwalk(unit, target, ctx, hcfg, opts)
 		return true
 	end
 
-	if now < ost.windup_end_t and ost.proj_t < ost.atk_cmd_t then
-		return true
+	if ost.atk_cmd_t > 0 and ost.proj_t < ost.atk_cmd_t then
+		if ranged then
+			if now < ost.windup_end_t + 0.45 then return true end
+		elseif now < ost.windup_end_t then
+			return true
+		end
 	end
 
 	if now >= ost.next_atk_t then
-		local atk_time = NPC.GetAttackTime(unit) or 1.0
-		local as = math.max(20, NPC.GetAttackSpeed(unit) or 100)
+		local atk_time = NPC.GetSecondsPerAttack(unit, false) or NPC.GetAttackTime(unit) or 1.0
+		local raw_as = NPC.GetAttackSpeed(unit) or 1.0
+		local as_mult = raw_as > 10 and (raw_as / 100) or math.max(0.2, raw_as)
 		local base_pt = NPC.GetAttackAnimPoint(unit) or 0.30
-		local windup = math.max(0.06, math.min(0.65, base_pt / (as / 100)))
+		local windup = math.max(0.04, math.min(0.55, base_pt / as_mult))
+		local turn = NPC.GetTimeToFace(unit, target) or 0
 		if orders.attack(ctx.me_player, unit, target, K.PRIO_COMBO, 0.06, 0.07, false, "x6_orb_atk") then
 			ost.atk_cmd_t = now
-			ost.windup_end_t = now + windup + (ctx.ping or 0) + 0.04
-			ost.next_atk_t = now + math.max(0.12, atk_time - 0.03)
+			ost.windup = windup
+			ost.windup_end_t = now + turn + windup + (ctx.ping or 0) + 0.08
+			ost.next_atk_t = now + math.max(0.14, atk_time - 0.03)
 			ost.atk_target = target
 			ost.moved = false
 			return true
@@ -1662,7 +1791,8 @@ function M.orbwalk(unit, target, ctx, hcfg, opts)
 		return false
 	end
 
-	if now < ost.next_atk_t - 0.05 and (ost.proj_t >= ost.atk_cmd_t or now >= ost.windup_end_t) then
+	local can_move = ranged and (ost.proj_t >= ost.atk_cmd_t) or (not ranged and now >= ost.windup_end_t)
+	if can_move and now < ost.next_atk_t - 0.05 then
 		if orders.move(unit, cur, K.PRIO_COMBO, 0.05, 0.08, false, "x6_orb_mv") then
 			ost.moved = true
 		end
@@ -1676,6 +1806,7 @@ local function is_combat_summon(u, me, pid)
 		return pid >= 0 and NPC.IsControllableByPlayer(u, pid)
 	end
 	if NPC.IsHero(u) then return false end
+	if NPC.HasModifier(u, K.CLONE_MODS[1]) or NPC.HasModifier(u, K.CLONE_MODS[2]) then return false end
 	if pid < 0 or not NPC.IsControllableByPlayer(u, pid) then return false end
 	if NPC.IsCourier(u) or NPC.IsStructure(u) or NPC.IsWard(u) or NPC.IsWaitingToSpawn(u) then return false end
 	if NPC.HasState(u, K.MOD_ST.MODIFIER_STATE_INVULNERABLE)
@@ -1709,45 +1840,17 @@ function M.micro_illusions(me, target, ctx)
 	end
 end
 
-function M.draw_target(unit, target, hcfg, label, force, y_off)
+function M.draw_target(unit, target, hcfg, label, force, shared_clone)
 	if not force and (not hcfg or not hcfg.draw_target) then return end
-	if unit == nil or target == nil or not Entity.IsAlive(unit) or not Entity.IsAlive(target) then return end
-
-	if ST.font == nil then
-		ST.font = Render.LoadFont("Segoe UI", Enum.FontCreate.FONTFLAG_ANTIALIAS, 600)
-	end
-
-	local upos = Entity.GetAbsOrigin(unit)
-	local tpos = Entity.GetAbsOrigin(target)
-	local s_me, v_me = Render.WorldToScreen(upos)
-	local s_tg, v_tg = Render.WorldToScreen(tpos)
-	if v_me and v_tg then
-		Render.Line(s_me, s_tg, C.LINE, 1.5)
-	end
-
-	local h_off = NPC.GetHealthBarOffset(target, true) or 140
-	local scr, vis = Render.WorldToScreen(Vector(tpos.x, tpos.y, tpos.z + h_off + 20))
-	if vis then
-		local txt = label or "TARGET"
-		local ts = ST.txt_sz[txt]
-		if ts == nil then
-			ts = Render.TextSize(ST.font, 11, txt)
-			ST.txt_sz[txt] = ts
-		end
-		local pw = ts.x + 12
-		local ph = 18
-		local x0 = math.floor(scr.x - pw * 0.5)
-		local y0 = math.floor(scr.y - ph) - (y_off or 0)
-		local p0 = Vec2(x0, y0)
-		local p1 = Vec2(x0 + pw, y0 + ph)
-		Render.FilledRect(p0, p1, C.BG, 4, Enum.DrawFlags.RoundCornersAll)
-		Render.Rect(p0, p1, C.BORDER, 4, Enum.DrawFlags.RoundCornersAll, 1)
-		Render.Text(ST.font, 11, txt, Vec2(x0 + 6, y0 + 2), C.TEXT)
-	end
+	if not unit or not target or not Entity.IsEntity(unit) or not Entity.IsEntity(target) then return end
+	if not Entity.IsAlive(unit) or not Entity.IsAlive(target) or Entity.IsDormant(target) then return end
+	-- Regular hero call sites pass the caster's name. Only Arc and PvE supply role labels.
+	target_indicator.draw(unit, target, force and label or nil, hcfg == nil, shared_clone)
 end
 
 function M.reset()
 	ST.targets = {}
+	ST.banish_track = {}
 	ST.item_cache = {}
 	ST.orb_state = {}
 	ST.linken_popped = {}
@@ -1760,7 +1863,7 @@ function M.reset()
 	ST.next_illu_t = 0
 	ST.combo_active_until = 0
 	ST.next_diag_t = 0
-	ST.txt_sz = {}
+	target_indicator.reset()
 end
 
 return M

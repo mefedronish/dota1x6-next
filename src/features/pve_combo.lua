@@ -798,6 +798,18 @@ function M.cast_pve_spells(me, info, ctx, hcfg, opts)
 	local aoe_dist = combat.dist2d(ux, uy, aoe.x, aoe.y)
 	local ping = ctx.ping or 0
 
+	local pact_name = "custom_queenofpain_blood_pact"
+	local ab_pact = NPC.GetAbility(me, pact_name)
+	if ab_pact ~= nil and combat.is_ability_enabled(hcfg, pact_name, false)
+		and not NPC.HasModifier(me, "modifier_queenofpain_blood_pact")
+		and not combat.is_guarded(me, ab_pact, now)
+		and combat.ability_ready(me, ab_pact, mana) and hp_pct >= 30 and atk_dist <= 1100 then
+		if orders.cast_no_target(me, ab_pact, prio, 0.02, 0.04, false, "x6_pve_qop_pact") then
+			combat.guard_cast(me, ab_pact, now, 0.35)
+			return true
+		end
+	end
+
 	local bad_beh = K.AB_BEH.DOTA_ABILITY_BEHAVIOR_PASSIVE
 		| K.AB_BEH.DOTA_ABILITY_BEHAVIOR_CHANNELLED
 		| K.AB_BEH.DOTA_ABILITY_BEHAVIOR_VECTOR_TARGETING
@@ -997,22 +1009,6 @@ function M.run_pve_pack(me, pack, ctx, hcfg, opts)
 	return info
 end
 
-local function has_enemy_hero_in_range(ctx, range)
-	local enemies = ctx.enemies
-	if #enemies == 0 then return false end
-	local mx, my = ctx.me_x, ctx.me_y
-	for i = 1, #enemies do
-		local e = enemies[i]
-		if combat.is_valid_target(e) then
-			local ex, ey = Entity.GetAbsOriginXYZ(e)
-			if combat.dist2d(mx, my, ex, ey) <= range then
-				return true
-			end
-		end
-	end
-	return false
-end
-
 local function log_no_pack_diag(me, ctx, center, radius)
 	local now = ctx.now
 	if not cfg.v.core.debug or now < ST.next_diag_t then return end
@@ -1066,13 +1062,7 @@ function M.on_update(ctx)
 	end
 
 	local hcfg = get_active_hcfg(ctx.me_name)
-	local pve_key = combat.key_down(pve.key_code, pve.key_code_alt)
-	local active = pve_key
-	if not active and pve.on_hero_combo and combat.is_key_down(hcfg) then
-		if not has_enemy_hero_in_range(ctx, hcfg.range or 1400) then
-			active = true
-		end
-	end
+	local active = combat.key_down(pve.key_code, pve.key_code_alt)
 
 	if not active then
 		ST.draw_tgt = nil

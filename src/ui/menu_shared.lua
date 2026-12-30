@@ -42,6 +42,62 @@ local BUFF_MAP = {
 	{ "phase", "phase_en" },
 }
 
+local function build_humanizer_check(gear, humanizer)
+	local loc, ctx = use("core.loc"), use("core.ctx")
+	local function result()
+		return humanizer.report and humanizer.report.remaining and humanizer.report or humanizer.last
+	end
+	local function status()
+		local r = humanizer.report
+		if not r then
+			if not humanizer.last then return loc.t("x6_human_status") end
+			return loc.t(humanizer.last.unsaved and "x6_human_unsaved" or "x6_human_last")
+		end
+		if not r.remaining then return loc.t("x6_human_no_match") end
+		if r.remaining > 0 then return loc.t("x6_human_time"):format(r.remaining) end
+		return loc.t(r.unsaved and "x6_human_unsaved" or "x6_human_done")
+	end
+	local function queue_text()
+		local r = result()
+		if not r or r.standard == 0 then return loc.t("x6_human_no_sample") end
+		if r.unavailable then return loc.t("x6_human_no_api") end
+		return loc.t(r.seen and "x6_human_seen" or "x6_human_unseen")
+	end
+	local button = cfg.button(gear, "x6_human_test", function()
+		humanizer.start_check(ctx.in_game and ctx.me and ctx.now or nil, cfg.v.core)
+	end, "\u{f04b}", "x6_human_test_tip")
+	local state = cfg.label(gear, "x6_human_status", nil, status)
+	local rows = {}
+	local function row(key, tip, a, b)
+		local function counts()
+			local r = result()
+			return loc.t(key):format(r and r[a] or 0, r and r[b] or 0)
+		end
+		local text = a and counts or queue_text
+		local label = cfg.label(gear, key, nil, text)
+		loc.tip(label, tip)
+		rows[#rows + 1] = { label = label, text = text }
+	end
+	row("x6_human_inputs", "x6_human_input_tip", "inputs", "pauses")
+	row("x6_human_stops", "x6_human_stops_tip", "stops", "ignored")
+	row("x6_human_moves", "x6_human_sent_tip", "moves", "attacks")
+	row("x6_human_casts", "x6_human_sent_tip", "spells", "items")
+	row("x6_human_outputs", "x6_human_output_tip", "standard", "repeats")
+	row("x6_human_no_sample", "x6_human_queue_tip")
+	local function refresh()
+		local visible = result() ~= nil
+		state:ForceLocalization(status())
+		for i = 1, #rows do
+			local entry = rows[i]
+			entry.label:Visible(visible)
+			if visible then entry.label:ForceLocalization(entry.text()) end
+		end
+	end
+	humanizer.bind_check(refresh, use("core.store"))
+	refresh()
+	return button
+end
+
 local function build_core(v, api)
 	local page = api.make_tab("1x6 Next", "Core", "\u{f013}")
 	local g_main = cfg.group(page, "x6_grp_core", Enum.GroupSide.Left)
@@ -68,6 +124,19 @@ local function build_core(v, api)
 	umbrella.init(w_count, w_retry)
 	local w_hud = cfg.switch(g_main, v.core, "hud_badges", "x6_core_hud_badges", true, "\u{f205}", "x6_core_hud_badges_tip")
 	local w_micro = cfg.switch(g_main, v.core, "auto_micro", "x6_core_auto_micro", true, "\u{f0c0}", "x6_core_auto_micro_tip")
+	local humanizer = use("core.humanizer")
+	local w_human = cfg.switch(g_main, v.core, "humanizer", "x6_core_humanizer", false, "\u{f256}", "x6_core_humanizer_tip", function()
+		humanizer.reset("toggle")
+		api.refresh_all()
+	end)
+	local h_gear = cfg.gear(w_human, "x6_gear_humanizer")
+	local w_queue = cfg.combo(h_gear, v.core, "humanizer_queue", "x6_humanizer_queue",
+		{ "x6_humanizer_keep", "x6_humanizer_move", "x6_humanizer_cast" }, 1, nil, "x6_humanizer_queue_tip")
+	local w_hold = cfg.slider(h_gear, v.core, "humanizer_pause_ms", "x6_humanizer_pause", 50, 1000, 250, "%d ms", nil, "x6_humanizer_pause_tip")
+	local w_stop = cfg.slider(h_gear, v.core, "humanizer_stop_ms", "x6_humanizer_stop", 0, 2000, 750, "%d ms", nil, "x6_humanizer_stop_tip")
+	local w_repeat = cfg.slider(h_gear, v.core, "humanizer_repeat_ms", "x6_humanizer_repeat", 0, 300, 120, "%d ms", nil, "x6_humanizer_repeat_tip")
+	local w_dodger = cfg.switch(h_gear, v.core, "humanizer_allow_dodger", "x6_humanizer_dodger", false, nil, "x6_humanizer_dodger_tip")
+	local w_test = build_humanizer_check(h_gear, humanizer)
 
 	cfg.label(g_info, "x6_core_status_lbl", "\u{f05a}")
 	local w_net = cfg.slider(g_info, v.core, "net_interval", "x6_core_net_interval", 0.25, 1.00, 0.50, "%.2f s", "\u{f021}", "x6_core_net_interval_tip")
@@ -99,6 +168,14 @@ local function build_core(v, api)
 		w_rec:Disabled(not on)
 		w_hud:Disabled(not on)
 		w_micro:Disabled(not on)
+		w_human:Disabled(not on)
+		w_queue:Disabled(not on or not v.core.humanizer)
+		w_hold:Disabled(not on or not v.core.humanizer)
+		w_stop:Disabled(not on or not v.core.humanizer)
+		w_repeat:Disabled(not on or not v.core.humanizer)
+		w_dodger:Disabled(not on or not v.core.humanizer)
+		w_test:Disabled(not on or not v.core.humanizer)
+		if not on then use("core.orders").reset("core_disabled") end
 		w_net:Disabled(not on)
 	end)
 end
@@ -499,7 +576,6 @@ local function build_pve_farm(v, api)
 	local w_pve_key = cfg.bind(g_pve, pve, "key_bind", "x6_pve_key", Enum.ButtonCode.KEY_NONE, "\u{f11c}", "x6_pve_key_tip", "x6_pve_bind_name", false)
 	cfg.bind_codes(w_pve_key, pve, "key_code")
 	pve_deps[#pve_deps + 1] = w_pve_key
-	pve_deps[#pve_deps + 1] = cfg.switch(g_pve, pve, "on_hero_combo", "x6_pve_on_hero", true, "\u{f05b}", "x6_pve_on_hero_tip")
 	pve_deps[#pve_deps + 1] = cfg.switch(g_pve, pve, "use_items", "x6_pve_items", true, "\u{f0b1}")
 	pve_deps[#pve_deps + 1] = cfg.switch(g_pve, pve, "use_spells", "x6_pve_spells", true, "\u{f0d0}")
 	pve_deps[#pve_deps + 1] = cfg.combo(g_pve, pve, "ult_mode", "x6_pve_ult_mode", { "x6_pve_ult_boss", "x6_pve_ult_never", "x6_pve_ult_always" }, 0, "\u{f005}", "x6_pve_ult_mode_tip")

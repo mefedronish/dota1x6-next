@@ -1,5 +1,6 @@
 local cfg = use("core.cfg")
 local loc = use("core.loc")
+local net = use("core.net")
 local store = use("core.store")
 local item_icons = use("core.item_icons")
 local theme = use("ui.theme")
@@ -89,6 +90,7 @@ local ST = {
 	filter = "all",
 	filter_picked = false,
 	last_filter = nil,
+	last_net_ver = -1,
 	next_list_t = 0,
 	sel_hero = "antimage",
 	scroll_l = 0,
@@ -220,17 +222,117 @@ function F.refresh_match_heroes(ctx)
 	for k in pairs(ST.match_set) do ST.match_set[k] = nil end
 	local cnt = 0
 	if ctx and ctx.in_game and Engine.IsInGame() then
-		local all = ctx.all_heroes
 		local me = ctx.me
+		local cp = type(net.data.custom_pick) == "table" and net.data.custom_pick or {}
+		local lobby = type(cp.player_lobby) == "table" and cp.player_lobby.lobby_players or nil
+
+		local lp = net.data.local_player_id
+		if lp == nil or lp < 0 then
+			lp = ctx.me_pid
+		end
+		if lp == nil then lp = -1 end
+
 		local my_team = ctx.me_team
+		if (my_team == nil or my_team < 2) and net.data.local_team ~= nil and net.data.local_team >= 2 then
+			my_team = net.data.local_team
+		end
+		if (my_team == nil or my_team < 2) and lp >= 0 and type(lobby) == "table" then
+			local me_lob = lobby[tostring(lp)]
+			if type(me_lob) == "table" and me_lob.player_team ~= nil then
+				my_team = tonumber(me_lob.player_team) or -1
+			end
+		end
+		if my_team == nil then my_team = -1 end
+
+		local pid_team = {}
+		if type(lobby) == "table" then
+			for k, v in pairs(lobby) do
+				local pid = tonumber(k)
+				if pid ~= nil and type(v) == "table" and v.player_team ~= nil then
+					pid_team[pid] = tonumber(v.player_team)
+				end
+			end
+		end
+		local players = Players.GetAll()
+		if players ~= nil then
+			for i = 1, #players do
+				local p = players[i]
+				if p ~= nil then
+					local pid = Player.GetPlayerID(p)
+					if pid ~= nil and pid >= 0 then
+						local pt = Entity.GetTeamNum(p)
+						if pt ~= nil and pt >= 2 then
+							pid_team[pid] = pt
+						end
+					end
+				end
+			end
+		end
+
+		local function add_enemy_unit(u)
+			if type(u) ~= "string" then return end
+			local spec = ddb.HERO_BY_UNIT[u]
+			if spec ~= nil and not ST.match_set[spec.id] then
+				ST.match_set[spec.id] = true
+				cnt = cnt + 1
+			end
+		end
+
+		local function add_pid_unit(pid, u)
+			if pid == nil or pid < 0 or (lp >= 0 and pid == lp) then return end
+			local pt = pid_team[pid]
+			if my_team >= 2 and pt ~= nil and pt >= 2 and pt == my_team then return end
+			add_enemy_unit(u)
+		end
+
+		if type(net.data.players_heroes) == "table" then
+			for k, v in pairs(net.data.players_heroes) do
+				if type(v) == "table" then
+					add_pid_unit(tonumber(k), v.hero)
+				end
+			end
+		end
+		if type(net.data.networth) == "table" then
+			for k, v in pairs(net.data.networth) do
+				if type(v) == "table" then
+					add_pid_unit(tonumber(k), v.hero_name)
+				end
+			end
+		end
+		if type(lobby) == "table" then
+			for k, v in pairs(lobby) do
+				if type(v) == "table" then
+					add_pid_unit(tonumber(k), v.picked_hero)
+				end
+			end
+		end
+
+		if players ~= nil then
+			for i = 1, #players do
+				local p = players[i]
+				if p ~= nil then
+					local pid = Player.GetPlayerID(p)
+					local pt = Entity.GetTeamNum(p)
+					if pid ~= nil and pid >= 0 and (lp < 0 or pid ~= lp)
+						and not (my_team >= 2 and pt ~= nil and pt >= 2 and pt == my_team) then
+						local h = Player.GetAssignedHero(p)
+						if h ~= nil and Entity.IsEntity(h) and h ~= me
+							and not ctx.is_illusion(h) and not ctx.is_mk_soldier(h) then
+							add_enemy_unit(NPC.GetUnitName(h))
+						end
+					end
+				end
+			end
+		end
+
+		local all = ctx.all_heroes
 		for i = 1, #all do
 			local h = all[i]
-			if h ~= nil and h ~= me and not NPC.IsIllusion(h) and Entity.GetTeamNum(h) ~= my_team then
-				local u = NPC.GetUnitName(h)
-				local spec = ddb.HERO_BY_UNIT[u]
-				if spec ~= nil and not ST.match_set[spec.id] then
-					ST.match_set[spec.id] = true
-					cnt = cnt + 1
+			if h ~= nil and h ~= me and Entity.IsEntity(h)
+				and not ctx.is_illusion(h) and not ctx.is_mk_soldier(h) then
+				local ht = Entity.GetTeamNum(h)
+				if (my_team >= 2 and ht ~= nil and ht ~= my_team) or (me ~= nil and not Entity.IsSameTeam(h, me)) then
+					add_enemy_unit(NPC.GetUnitName(h))
 				end
 			end
 		end
@@ -240,11 +342,13 @@ end
 
 function F.build_hero_list(ctx)
 	local now = (ctx and ctx.now) or 0
-	if ST.filter == ST.last_filter and #ST.hero_list > 0 then
+	local net_dirty = (net.version ~= ST.last_net_ver)
+	if not net_dirty and ST.filter == ST.last_filter and #ST.hero_list > 0 then
 		if not (ctx and ctx.in_game) or now < ST.next_list_t then
 			return
 		end
 	end
+	ST.last_net_ver = net.version
 	F.refresh_match_heroes(ctx)
 	if not ST.filter_picked and ST.match_count > 0 then
 		ST.filter = "match"
@@ -254,7 +358,6 @@ function F.build_hero_list(ctx)
 	local out = ST.hero_list
 	local n = 0
 	local flt = ST.filter
-	local has_match = ST.match_count > 0
 	for i = 1, #ddb.HEROES do
 		local h = ddb.HEROES[i]
 		local list = ddb.BY_HERO[h.id]
@@ -263,7 +366,7 @@ function F.build_hero_list(ctx)
 			if flt == "all" then
 				ok = true
 			elseif flt == "match" then
-				ok = (h.id == "items") or (has_match and ST.match_set[h.id] == true) or (not has_match)
+				ok = (h.id == "items") or (ST.match_set[h.id] == true)
 			else
 				ok = (h.attr == flt)
 			end
